@@ -137,7 +137,7 @@ class Casa:
                 c.execute("INSERT INTO ficha VALUES(?,?,?)", (i, ing, _inteiro(q, "quantidade", 1, 10**7)))
             return i
 
-    def mudar_item(self, item: int, **muda) -> None:
+    def mudar_item(self, item: int, ficha: dict | None = None, **muda) -> None:
         """Preço, nome, textos ou tirar/voltar ao cardápio. Pedido já feito guarda o nome e o preço da hora."""
         lim = {"nome": 80, "categoria": 40, "descricao": 300, "alergenicos": 200}
         novo = {}
@@ -152,15 +152,27 @@ class Casa:
                 novo[k] = v.strip()[:lim[k]]
             else:
                 raise Recusado(f"{k}: valor inválido")
-        if not novo:
+        if ficha is not None:
+            if not isinstance(ficha, dict) or len(ficha) > 60 or not all(str(k).isdigit() for k in ficha):
+                raise Recusado("receita inválida")
+            ficha = {int(k): _inteiro(v, "quantidade", 1, 10**7) for k, v in ficha.items()}
+        if not novo and ficha is None:
             raise Recusado("nada para mudar")
         with self._mexer() as c:                             # os nomes das colunas vêm da lista acima, nunca de quem pede
-            if not c.execute(f"UPDATE item SET {','.join(k + '=?' for k in novo)} WHERE id=?", (*novo.values(), item)).rowcount:
+            if not c.execute("SELECT 1 FROM item WHERE id=?", (item,)).fetchone():
                 raise Recusado("item não encontrado")
+            if novo:
+                c.execute(f"UPDATE item SET {','.join(k + '=?' for k in novo)} WHERE id=?", (*novo.values(), item))
+            if ficha is not None:                            # vale para os próximos pedidos; os já feitos têm a baixa no livro
+                c.execute("DELETE FROM ficha WHERE item=?", (item,))
+                c.executemany("INSERT INTO ficha VALUES(?,?,?)", [(item, k, v) for k, v in ficha.items()])
 
     def para_o_dono(self) -> dict:
         ing = self._ler("SELECT i.*, (SELECT COALESCE(SUM(qtd),0) FROM movimento m WHERE m.ingrediente=i.id) saldo FROM ingrediente i ORDER BY nome")
-        return {"negocio": self.negocio(), "itens": self._ler("SELECT * FROM item ORDER BY ativo DESC, categoria, id"), "estoque": ing,
+        itens = self._ler("SELECT * FROM item ORDER BY ativo DESC, categoria, id")
+        for i in itens:
+            i["ficha"] = {str(f["ingrediente"]): f["qtd"] for f in self._ler("SELECT ingrediente,qtd FROM ficha WHERE item=?", i["id"])}
+        return {"negocio": self.negocio(), "itens": itens, "estoque": ing,
                 "acessos": self._ler("SELECT papel,nome,criado FROM acesso WHERE revogado IS NULL ORDER BY papel, LENGTH(nome), nome"),
                 "avisos": self.avisos()}
 

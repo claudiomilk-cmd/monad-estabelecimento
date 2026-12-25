@@ -10,7 +10,7 @@ The core of a management system for small businesses, starting with restaurants.
 | `codigos.py` | Barcodes: EAN-8, EAN-13, UPC-A, GTIN-14 and common GS1-128 fields (expiry, lot, weight) |
 | `pesquisa.py` | Looks a barcode up in the Open Food Facts databases and returns a draft for a person to confirm |
 | `portas.py` | Flask routes: table QR for customers, staff devices (kitchen, dining room, cashier) and the owner |
-| `web/` | The customer menu (pt, en, es, fr, ja) and the staff screen (pt). Plain HTML and JavaScript, no framework |
+| `web/` | The customer menu (pt, en, es, fr, ja) and the staff screen (same languages). Plain HTML and JavaScript, no framework |
 | `rede.py` | Several shops: stock across branches, transfers checked on arrival, sales by region |
 
 Money is kept in whole cents and stock in whole units. Tables and staff devices have their own keys, stored only as a hash.

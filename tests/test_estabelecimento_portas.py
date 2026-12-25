@@ -179,3 +179,21 @@ def test_dono_cadastra_revenda_bipando_e_edita(m, monkeypatch):
         assert not m.dono(f"{m.casa}/mudar_item", item=n["item"], **ruim)["ok"]
     assert "chave" not in str(m.d("ver")["acessos"]) and "hash" not in str(m.d("ver")["acessos"])
     assert m.c.post(f"/api/casa/dono/{m.casa}/ver", json={}).status_code == 403
+
+
+def test_mudar_a_receita_vale_para_o_proximo_pedido(m):
+    c = m.bp.cartorio.abrir(m.casa)
+    a = m.pede("pedido-r1").get_json()["pedido"]["id"]
+    queijo = m.d("ingrediente", nome="Queijo", unidade="g")["id"]
+    m.d("movimento", ingrediente=queijo, qtd=100, tipo="compra", custo=500)
+    m.d("mudar_item", item=m.item, ficha={"1": 2, str(queijo): 30})
+    assert m.d("ver")["itens"][0]["ficha"] == {"1": 2, str(queijo): 30}
+    m.pede("pedido-r2")
+    assert c.saldo(1) == 47 and c.saldo(queijo) == 70
+    m.eq("andar", m.sal, {"pedido": a, "estado": "cancelado"})
+    assert c.saldo(1) == 48                                                          # devolve o que saiu na época: 1, não 2
+    for ruim in ({"1": 0}, {"1": "2"}, {"x": 1}, {"999": 1}, [1], {"1": -5}):
+        assert not m.dono(f"{m.casa}/mudar_item", item=m.item, ficha=ruim)["ok"]
+    assert m.d("ver")["itens"][0]["ficha"] == {"1": 2, str(queijo): 30}
+    m.d("mudar_item", item=m.item, ficha={})
+    assert m.d("ver")["itens"][0]["ficha"] == {}
