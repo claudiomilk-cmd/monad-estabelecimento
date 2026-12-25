@@ -1,0 +1,20 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+:root{--f:#fbfaf8;--c:#fff;--t:#1d1b22;--s:#625d6b;--l:#e4e0e8;--a:#5b3fb5;--at:#fff;--ok:#17754a;--av:#9a4b00;--er:#b3261e;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--f:#121016;--c:#1d1a24;--t:#f1eef6;--s:#aea7bb;--l:#37323f;--a:#b9a4ff;--at:#1b1233;--ok:#6fd6a1;--av:#ffb870;--er:#ff9d94}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--f);color:var(--t);font:17px/1.45 system-ui,sans-serif;padding-bottom:calc(110px + env(safe-area-inset-bottom))}
+header{position:sticky;top:0;background:var(--f);border-bottom:1px solid var(--l);padding:12px 16px;z-index:2;display:flex;gap:12px;align-items:center;justify-content:space-between}
+h1{font-size:20px;margin:0;overflow-wrap:anywhere}h2{font-size:18px;margin:26px 0 8px}h3{font-size:17px;margin:0}
+main{max-width:720px;margin:0 auto;padding:4px 16px}main.largo{max-width:1400px}
+p{margin:4px 0}.s{color:var(--s);font-size:15px}.av{color:var(--av)}.er{color:var(--er)}.ok{color:var(--ok)}
+.cx{background:var(--c);border:1px solid var(--l);border-radius:14px;padding:14px;margin:10px 0}
+.li{display:flex;gap:12px;align-items:center;justify-content:space-between}.li>div:first-child{min-width:0;overflow-wrap:anywhere}
+.n{display:flex;align-items:center;gap:6px;flex:none}.n b{min-width:26px;text-align:center;font-size:19px}
+button{font:inherit;font-weight:600;min-height:48px;min-width:48px;border-radius:12px;border:1px solid var(--l);background:var(--c);color:var(--t);padding:8px 14px;cursor:pointer}
+button.p{background:var(--a);color:var(--at);border-color:var(--a)}button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:3px solid var(--a);outline-offset:2px}
+input,select{font:inherit;width:100%;min-height:46px;border-radius:10px;border:1px solid var(--l);background:var(--f);color:var(--t);padding:8px 10px}header select{width:auto}
+.pe{position:fixed;left:0;right:0;bottom:0;background:var(--c);border-top:1px solid var(--l);padding:10px 16px calc(10px + env(safe-area-inset-bottom));z-index:3}
+.pe>div{max-width:720px;margin:0 auto;display:flex;gap:10px}.pe button{flex:1}
+#aviso{position:fixed;left:16px;right:16px;bottom:calc(92px + env(safe-area-inset-bottom));max-width:688px;margin:0 auto;background:var(--t);color:var(--f);border-radius:12px;padding:12px 16px;z-index:4}
+.gr{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:12px}.gr .cx{margin:0}.gd{font-size:24px;font-weight:700}.bt{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}

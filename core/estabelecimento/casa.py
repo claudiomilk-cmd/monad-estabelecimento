@@ -12,6 +12,8 @@ Quem pode chamar cada função é decidido na porta (rotas), não aqui.
 """
 from __future__ import annotations
 
+import hashlib
+import secrets
 import sqlite3
 import time
 from contextlib import contextmanager
@@ -24,6 +26,10 @@ CANAIS = ("mesa", "garcom", "balcao", "retirada", "entrega")
 UNIDADES = ("un", "g", "ml")
 CAMINHO = {"aguardando": ("aceito", "cancelado"), "aceito": ("preparando", "cancelado"),
            "preparando": ("pronto", "cancelado"), "pronto": ("entregue",), "entregue": (), "cancelado": ()}
+PAPEIS = {"mesa": (), "cozinha": ("preparando", "pronto"), "salao": tuple(CAMINHO), "caixa": tuple(CAMINHO)}
+FORMAS = ("dinheiro", "cartao", "outro")
+ESPERA_ACEITE = 20 * 60                # pedido do cliente que ninguém aceitou: devolve o estoque
+ESPERANDO_POR_MESA = 5                 # pedidos sem aceite ao mesmo tempo, para uma foto do QR não travar a casa
 DIAS_PARA_PREVER = 14                  # menos história que isto = "ainda aprendendo", vale o mínimo do comerciante
 
 _ESQUEMA = """
@@ -36,12 +42,16 @@ CREATE INDEX IF NOT EXISTS mov_ing ON movimento(ingrediente, ts);
 CREATE TRIGGER IF NOT EXISTS mov_fixo BEFORE UPDATE ON movimento BEGIN SELECT RAISE(ABORT,'o livro nao muda'); END;
 CREATE TRIGGER IF NOT EXISTS mov_fica BEFORE DELETE ON movimento BEGIN SELECT RAISE(ABORT,'o livro nao apaga'); END;
 CREATE TABLE IF NOT EXISTS item(id INTEGER PRIMARY KEY, nome TEXT NOT NULL, preco INTEGER NOT NULL CHECK(preco>=0),
-  setor TEXT NOT NULL DEFAULT 'cozinha', ativo INTEGER NOT NULL DEFAULT 1);
+  setor TEXT NOT NULL DEFAULT 'cozinha', ativo INTEGER NOT NULL DEFAULT 1, categoria TEXT NOT NULL DEFAULT '',
+  descricao TEXT NOT NULL DEFAULT '', alergenicos TEXT);
+CREATE TABLE IF NOT EXISTS negocio(chave TEXT PRIMARY KEY, valor TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS acesso(hash TEXT PRIMARY KEY, papel TEXT NOT NULL, nome TEXT NOT NULL, criado REAL NOT NULL, revogado REAL);
+CREATE TABLE IF NOT EXISTS chamado(id INTEGER PRIMARY KEY, mesa TEXT NOT NULL, tipo TEXT NOT NULL, ts REAL NOT NULL, atendido REAL);
 CREATE TABLE IF NOT EXISTS ficha(item INTEGER NOT NULL REFERENCES item(id), ingrediente INTEGER NOT NULL REFERENCES ingrediente(id),
   qtd INTEGER NOT NULL CHECK(qtd>0), PRIMARY KEY(item, ingrediente));
 CREATE TABLE IF NOT EXISTS pedido(id INTEGER PRIMARY KEY, chave TEXT NOT NULL UNIQUE, dia TEXT NOT NULL, senha INTEGER NOT NULL,
   canal TEXT NOT NULL, mesa TEXT NOT NULL DEFAULT '', total INTEGER NOT NULL, custo INTEGER NOT NULL, sem_ficha INTEGER NOT NULL,
-  estado TEXT NOT NULL, ts REAL NOT NULL, UNIQUE(dia, senha));
+  estado TEXT NOT NULL, ts REAL NOT NULL, visita TEXT NOT NULL DEFAULT '', pago REAL, forma TEXT, UNIQUE(dia, senha));
 CREATE TABLE IF NOT EXISTS linha(pedido INTEGER NOT NULL REFERENCES pedido(id), item INTEGER NOT NULL, nome TEXT NOT NULL,
   preco INTEGER NOT NULL, qtd INTEGER NOT NULL, obs TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS codigo(gtin TEXT PRIMARY KEY, ingrediente INTEGER NOT NULL REFERENCES ingrediente(id),
@@ -113,15 +123,46 @@ class Casa:
             return c.execute("INSERT INTO ingrediente(nome,unidade,minimo,dias_entrega) VALUES(?,?,?,?)",
                              (nome.strip()[:80], unidade, minimo, dias_entrega)).lastrowid
 
-    def item(self, nome: str, preco: int, ficha: dict[int, int] | None = None, setor: str = "cozinha") -> int:
+    def item(self, nome: str, preco: int, ficha: dict[int, int] | None = None, setor: str = "cozinha",
+             categoria: str = "", descricao: str = "", alergenicos: str | None = None) -> int:
+        """alergenicos: None = ninguém informou (o cliente é avisado); "" = a casa conferiu e não há."""
         if not nome.strip():
             raise Recusado("item sem nome")
         _inteiro(preco, "preço", 0, 10**9)
         with self._mexer() as c:
-            i = c.execute("INSERT INTO item(nome,preco,setor) VALUES(?,?,?)", (nome.strip()[:80], preco, setor[:30])).lastrowid
+            i = c.execute("INSERT INTO item(nome,preco,setor,categoria,descricao,alergenicos) VALUES(?,?,?,?,?,?)",
+                          (nome.strip()[:80], preco, setor[:30], categoria.strip()[:40], descricao.strip()[:300],
+                           None if alergenicos is None else alergenicos.strip()[:200])).lastrowid
             for ing, q in (ficha or {}).items():
                 c.execute("INSERT INTO ficha VALUES(?,?,?)", (i, ing, _inteiro(q, "quantidade", 1, 10**7)))
             return i
+
+    def mudar_item(self, item: int, **muda) -> None:
+        """Preço, nome, textos ou tirar/voltar ao cardápio. Pedido já feito guarda o nome e o preço da hora."""
+        lim = {"nome": 80, "categoria": 40, "descricao": 300, "alergenicos": 200}
+        novo = {}
+        for k, v in muda.items():
+            if k == "preco":
+                novo[k] = _inteiro(v, "preço", 0, 10**9)
+            elif k == "ativo" and isinstance(v, bool):
+                novo[k] = int(v)
+            elif k == "alergenicos" and v is None:
+                novo[k] = None
+            elif k in lim and isinstance(v, str) and (v.strip() or k != "nome"):
+                novo[k] = v.strip()[:lim[k]]
+            else:
+                raise Recusado(f"{k}: valor inválido")
+        if not novo:
+            raise Recusado("nada para mudar")
+        with self._mexer() as c:                             # os nomes das colunas vêm da lista acima, nunca de quem pede
+            if not c.execute(f"UPDATE item SET {','.join(k + '=?' for k in novo)} WHERE id=?", (*novo.values(), item)).rowcount:
+                raise Recusado("item não encontrado")
+
+    def para_o_dono(self) -> dict:
+        ing = self._ler("SELECT i.*, (SELECT COALESCE(SUM(qtd),0) FROM movimento m WHERE m.ingrediente=i.id) saldo FROM ingrediente i ORDER BY nome")
+        return {"negocio": self.negocio(), "itens": self._ler("SELECT * FROM item ORDER BY ativo DESC, categoria, id"), "estoque": ing,
+                "acessos": self._ler("SELECT papel,nome,criado FROM acesso WHERE revogado IS NULL ORDER BY papel, LENGTH(nome), nome"),
+                "avisos": self.avisos()}
 
     # ── estoque ─────────────────────────────────────────────────────────────
     def movimentar(self, ingrediente: int, qtd: int, tipo: str, quem: str, custo: int = 0, motivo: str = "",
@@ -180,6 +221,33 @@ class Casa:
                                   "AND (SELECT COUNT(*) FROM ficha f WHERE f.item=item.id)=1", r[0]["ingrediente"])
         return r[0]
 
+    def novo_de_revenda(self, d: dict) -> dict:
+        """Produto comprado pronto para vender: cria estoque, liga o código, põe no cardápio e dá a 1ª entrada. Tudo ou nada."""
+        nome = d.get("nome")
+        gtin = (codigos.ler(d["codigo"]) or {}).get("gtin") if d.get("codigo") else None
+        if not isinstance(nome, str) or not nome.strip() or (d.get("codigo") and not gtin):
+            raise Recusado("falta o nome ou o código não foi lido")
+        preco, qtd = _inteiro(d.get("preco"), "preço", 0, 10**9), _inteiro(d.get("quantidade", 0), "quantidade", 0, 10**6)
+        custo, minimo = _inteiro(d.get("custo", 0), "custo", 0, 10**11), _inteiro(d.get("minimo", 0), "mínimo", 0, 10**6)
+        if custo and not qtd:
+            raise Recusado("custo sem quantidade")
+        al, nome = d.get("alergenicos"), nome.strip()[:80]
+        with self._mexer() as c:
+            if gtin and c.execute("SELECT 1 FROM codigo WHERE gtin=?", (gtin,)).fetchone():
+                raise Recusado("esse código já está cadastrado")
+            if c.execute("SELECT 1 FROM ingrediente WHERE nome=?", (nome,)).fetchone():
+                raise Recusado("já existe um produto com esse nome")
+            i = c.execute("INSERT INTO ingrediente(nome,unidade,minimo) VALUES(?,'un',?)", (nome, minimo)).lastrowid
+            it = c.execute("INSERT INTO item(nome,preco,categoria,descricao,alergenicos) VALUES(?,?,?,?,?)",
+                           (nome, preco, str(d.get("categoria") or "").strip()[:40], str(d.get("descricao") or "").strip()[:300],
+                            al.strip()[:200] if isinstance(al, str) else None)).lastrowid
+            c.execute("INSERT INTO ficha VALUES(?,?,1)", (it, i))
+            if gtin:
+                c.execute("INSERT INTO codigo VALUES(?,?,1)", (gtin, i))
+            if qtd:
+                c.execute("INSERT INTO movimento(ingrediente,qtd,tipo,custo,quem,ts) VALUES(?,?,'compra',?,'dono',?)", (i, qtd, custo, time.time()))
+        return {"ingrediente": i, "item": it}
+
     def receber(self, texto: str, embalagens: int, custo: int, quem: str) -> dict:
         """Mercadoria chegando: lê o código e dá entrada no livro."""
         p = self.por_codigo(texto)
@@ -191,7 +259,7 @@ class Casa:
 
     # ── pedidos ─────────────────────────────────────────────────────────────
     def pedir(self, chave: str, canal: str, itens: list[dict], mesa: str = "", confirmado: bool = False,
-              ts: float | None = None) -> dict:
+              ts: float | None = None, visita: str = "") -> dict:
         """itens = [{"item": id, "qtd": n, "obs": "sem cebola"}]. confirmado=True quando é a equipe que registra; pedido vindo do
         celular do cliente fica "aguardando" o toque de alguém da casa. A mesma chave devolve o mesmo pedido."""
         if canal not in CANAIS or not isinstance(chave, str) or not 8 <= len(chave) <= 80:
@@ -200,9 +268,17 @@ class Casa:
             raise Recusado("o pedido precisa ter de 1 a 60 itens")
         ts = ts or time.time()
         with self._mexer() as c:
-            ja = c.execute("SELECT id FROM pedido WHERE chave=?", (chave,)).fetchone()
+            ja = c.execute("SELECT id,visita FROM pedido WHERE chave=?", (chave,)).fetchone()
+            if ja and ja["visita"] != visita:                # a chave de outro aparelho não abre o pedido dele
+                raise Recusado("pedido inválido")
             if ja:
                 return self._pedido(c, ja["id"])
+            if visita:                                       # veio do celular do cliente
+                self._vencer(c, ts)
+                if c.execute("SELECT COUNT(*) FROM pedido WHERE estado='aguardando' AND mesa=?", (mesa,)).fetchone()[0] >= ESPERANDO_POR_MESA:
+                    raise Recusado("esta mesa já tem pedidos esperando: chame alguém da equipe")
+                if sum(x.get("qtd", 1) for x in itens if isinstance(x.get("qtd", 1), int)) > 60:
+                    raise Recusado("pedido grande demais: chame alguém da equipe")
             linhas, gasto, total, sem_ficha = [], {}, 0, 0
             for x in itens:
                 q = _inteiro(x.get("qtd", 1), "quantidade", 1, 99)
@@ -223,9 +299,9 @@ class Casa:
                 custo += self._custo(c, ing, q)
             dia = datetime.fromtimestamp(ts).strftime("%Y-%m-%d")
             senha = c.execute("SELECT COALESCE(MAX(senha),0)+1 FROM pedido WHERE dia=?", (dia,)).fetchone()[0]
-            pid = c.execute("INSERT INTO pedido(chave,dia,senha,canal,mesa,total,custo,sem_ficha,estado,ts) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            pid = c.execute("INSERT INTO pedido(chave,dia,senha,canal,mesa,total,custo,sem_ficha,estado,ts,visita) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                             (chave, dia, senha, canal, str(mesa)[:20], total, custo, sem_ficha,
-                             "aceito" if confirmado else "aguardando", ts)).lastrowid
+                             "aceito" if confirmado else "aguardando", ts, visita)).lastrowid
             c.executemany("INSERT INTO linha VALUES(?,?,?,?,?,?)", [(pid, *x) for x in linhas])
             c.executemany("INSERT INTO movimento(ingrediente,qtd,tipo,pedido,quem,ts) VALUES(?,?,'venda',?,'pedido',?)",
                           [(ing, -q, str(pid), ts) for ing, q in gasto.items()])
@@ -234,7 +310,7 @@ class Casa:
     @staticmethod
     def _pedido(c, pid: int) -> dict:
         """O que o cliente pode ver: sem custo."""
-        p = dict(c.execute("SELECT id,senha,canal,mesa,total,estado,ts FROM pedido WHERE id=?", (pid,)).fetchone())
+        p = dict(c.execute("SELECT id,senha,canal,mesa,total,estado,ts,pago IS NOT NULL pago FROM pedido WHERE id=?", (pid,)).fetchone())
         p["itens"] = [dict(r) for r in c.execute("SELECT item,nome,preco,qtd,obs FROM linha WHERE pedido=?", (pid,))]
         return p
 
@@ -246,16 +322,129 @@ class Casa:
                 raise Recusado("pedido não encontrado")
             if estado not in CAMINHO[p["estado"]]:
                 raise Recusado(f"de \"{p['estado']}\" não dá para ir a \"{estado}\"")
-            c.execute("UPDATE pedido SET estado=? WHERE id=?", (estado, pid))
-            if estado == "cancelado":
-                agora = time.time()
-                for m in c.execute("SELECT ingrediente,qtd FROM movimento WHERE pedido=? AND tipo='venda'", (str(pid),)).fetchall():
-                    c.execute("INSERT INTO movimento(ingrediente,qtd,tipo,pedido,quem,ts) VALUES(?,?,'estorno',?,?,?)",
-                              (m["ingrediente"], -m["qtd"], str(pid), quem, agora))
-                    if usado:
-                        c.execute("INSERT INTO movimento(ingrediente,qtd,tipo,pedido,quem,motivo,ts) VALUES(?,?,'perda',?,?,?,?)",
-                                  (m["ingrediente"], m["qtd"], str(pid), quem, "pedido cancelado depois de feito", agora))
+            self._mudar(c, pid, estado, quem, usado)
             return self._pedido(c, pid)
+
+    @staticmethod
+    def _mudar(c, pid: int, estado: str, quem: str, usado: bool = False) -> None:
+        c.execute("UPDATE pedido SET estado=? WHERE id=?", (estado, pid))
+        if estado == "cancelado":
+            agora = time.time()
+            for m in c.execute("SELECT ingrediente,qtd FROM movimento WHERE pedido=? AND tipo='venda'", (str(pid),)).fetchall():
+                c.execute("INSERT INTO movimento(ingrediente,qtd,tipo,pedido,quem,ts) VALUES(?,?,'estorno',?,?,?)",
+                          (m["ingrediente"], -m["qtd"], str(pid), quem, agora))
+                if usado:
+                    c.execute("INSERT INTO movimento(ingrediente,qtd,tipo,pedido,quem,motivo,ts) VALUES(?,?,'perda',?,?,?,?)",
+                              (m["ingrediente"], m["qtd"], str(pid), quem, "pedido cancelado depois de feito", agora))
+
+    def _vencer(self, c, agora: float) -> None:
+        for r in c.execute("SELECT id FROM pedido WHERE estado='aguardando' AND ts<?", (agora - ESPERA_ACEITE,)).fetchall():
+            self._mudar(c, r["id"], "cancelado", "sem aceite a tempo")
+
+    # ── a casa e quem entra ─────────────────────────────────────────────────
+    def negocio(self, **muda) -> dict:
+        """Nome, moeda (código de 3 letras), idioma e se está aberta. Sem argumentos, só lê."""
+        for k, v in muda.items():
+            if k not in ("nome", "moeda", "idioma", "aberta") or not isinstance(v, str) or not 1 <= len(v.strip()) <= 60:
+                raise Recusado("dado do negócio inválido")
+            if (k == "moeda" and not (len(v) == 3 and v.isascii() and v.isupper() and v.isalpha())) or (k == "aberta" and v not in ("sim", "nao")):
+                raise Recusado(f"{k}: valor inválido")
+        if muda:
+            with self._mexer() as c:
+                c.executemany("INSERT INTO negocio VALUES(?,?) ON CONFLICT(chave) DO UPDATE SET valor=excluded.valor",
+                              [(k, v.strip()) for k, v in muda.items()])
+        return {"nome": "", "moeda": "", "idioma": "", "aberta": "nao",
+                **{r["chave"]: r["valor"] for r in self._ler("SELECT * FROM negocio")}}
+
+    def dar_acesso(self, papel: str, nome: str) -> str:
+        """Chave nova para uma mesa ou aparelho da equipe. Só o resumo dela fica guardado; para trocar, dê outra: a antiga morre."""
+        if not isinstance(papel, str) or papel not in PAPEIS or not isinstance(nome, str) or not nome.strip():
+            raise Recusado("acesso inválido")
+        chave = secrets.token_urlsafe(18)
+        with self._mexer() as c:
+            c.execute("UPDATE acesso SET revogado=? WHERE papel=? AND nome=? AND revogado IS NULL", (time.time(), papel, nome.strip()[:20]))
+            c.execute("INSERT INTO acesso(hash,papel,nome,criado) VALUES(?,?,?,?)",
+                      (hashlib.sha256(chave.encode()).hexdigest(), papel, nome.strip()[:20], time.time()))
+        return chave
+
+    def tirar_acesso(self, papel: str, nome: str) -> bool:
+        with self._mexer() as c:
+            return c.execute("UPDATE acesso SET revogado=? WHERE papel=? AND nome=? AND revogado IS NULL",
+                             (time.time(), papel, nome)).rowcount > 0
+
+    def quem_e(self, chave: str) -> dict | None:
+        r = self._ler("SELECT papel,nome FROM acesso WHERE hash=? AND revogado IS NULL",
+                      hashlib.sha256(chave.encode()).hexdigest()) if isinstance(chave, str) and 20 <= len(chave) <= 40 else []
+        return r[0] if r else None
+
+    # ── o que o cliente vê ──────────────────────────────────────────────────
+    def cardapio(self) -> list[dict]:
+        """Itens à venda; "acabou" quando falta ingrediente para um."""
+        c = self._abrir()
+        try:
+            r = [dict(x) for x in c.execute("SELECT id,nome,preco,categoria,descricao,alergenicos FROM item WHERE ativo=1 ORDER BY categoria,id")]
+            falta = {x[0] for x in c.execute("SELECT f.item FROM ficha f WHERE f.qtd > (SELECT COALESCE(SUM(m.qtd),0) FROM movimento m "
+                                             "WHERE m.ingrediente=f.ingrediente)")}
+            return [{**x, "acabou": x["id"] in falta} for x in r]
+        finally:
+            c.close()
+
+    def da_visita(self, visita: str) -> list[dict]:
+        """Pedidos deste aparelho nas últimas 12 h: quem usou a mesa antes não vê os de quem está agora."""
+        c = self._abrir()
+        try:
+            return [self._pedido(c, r["id"]) for r in c.execute("SELECT id FROM pedido WHERE visita=? AND visita<>'' AND ts>? ORDER BY id",
+                                                                 (visita, time.time() - 12 * 3600)).fetchall()]
+        finally:
+            c.close()
+
+    def desistir(self, pid: int, visita: str) -> dict:
+        """O cliente desiste enquanto ninguém aceitou."""
+        with self._mexer() as c:
+            p = c.execute("SELECT estado FROM pedido WHERE id=? AND visita=? AND visita<>''", (pid, visita)).fetchone()
+            if not p:
+                raise Recusado("pedido não encontrado")
+            if p["estado"] != "aguardando":
+                raise Recusado("a casa já aceitou: chame alguém da equipe")
+            self._mudar(c, pid, "cancelado", "cliente")
+            return self._pedido(c, pid)
+
+    def chamar(self, mesa: str, tipo: str) -> None:
+        if not isinstance(tipo, str) or tipo not in ("equipe", "conta"):
+            raise Recusado("chamado inválido")
+        with self._mexer() as c:                             # tocar várias vezes = um chamado só
+            if not c.execute("SELECT 1 FROM chamado WHERE mesa=? AND tipo=? AND atendido IS NULL", (mesa, tipo)).fetchone():
+                c.execute("INSERT INTO chamado(mesa,tipo,ts) VALUES(?,?,?)", (mesa, tipo, time.time()))
+
+    # ── o que a equipe vê ───────────────────────────────────────────────────
+    def painel(self) -> dict:
+        with self._mexer() as c:
+            self._vencer(c, time.time())
+            ped = [self._pedido(c, r["id"]) for r in c.execute("SELECT id FROM pedido WHERE estado NOT IN ('entregue','cancelado') ORDER BY id").fetchall()]
+            contas = [dict(r) for r in c.execute(
+                "SELECT mesa, SUM(total) total, COUNT(*) pedidos FROM pedido WHERE mesa<>'' AND pago IS NULL AND estado NOT IN "
+                "('cancelado','aguardando') GROUP BY mesa ORDER BY mesa")]
+            cham = [dict(r) for r in c.execute("SELECT id,mesa,tipo,ts FROM chamado WHERE atendido IS NULL ORDER BY id")]
+        return {"pedidos": ped, "contas": contas, "chamados": cham}
+
+    def atender(self, chamado: int) -> None:
+        with self._mexer() as c:
+            c.execute("UPDATE chamado SET atendido=? WHERE id=? AND atendido IS NULL", (time.time(), chamado))
+
+    def fechar_conta(self, mesa: str, total: int, forma: str) -> dict:
+        """total = o que a equipe viu na tela. Se entrou pedido no meio, recusa em vez de cobrar errado."""
+        if not isinstance(forma, str) or forma not in FORMAS or not isinstance(mesa, str) or not mesa:
+            raise Recusado("forma de pagamento inválida")
+        with self._mexer() as c:
+            abertos = c.execute("SELECT id,total,estado FROM pedido WHERE mesa=? AND pago IS NULL AND estado<>'cancelado'", (mesa,)).fetchall()
+            if any(p["estado"] == "aguardando" for p in abertos):
+                raise Recusado("há pedido esperando aceite nesta mesa")
+            if not abertos or sum(p["total"] for p in abertos) != total:
+                raise Recusado("a conta mudou: confira de novo")
+            agora = time.time()
+            c.executemany("UPDATE pedido SET pago=?, forma=? WHERE id=?", [(agora, forma, p["id"]) for p in abertos])
+            c.execute("UPDATE chamado SET atendido=? WHERE mesa=? AND atendido IS NULL", (agora, mesa))
+            return {"mesa": mesa, "total": total, "pedidos": len(abertos)}
 
     # ── o que o comerciante quer saber ──────────────────────────────────────
     def resultado(self, inicio: float, fim: float) -> dict:
