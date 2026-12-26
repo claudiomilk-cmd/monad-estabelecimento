@@ -275,3 +275,21 @@ def test_endereco_da_rede_so_com_assinatura(monkeypatch):
                    aviso("http://aberta.example", 50), aviso("https://x.example", 60, app="OUTRO"), "lixo", "{}", '{"message": 3}'))
     assert E.achar_rede(lambda u: type("R", (), {"text": t})) == "https://boa.example"
     assert E.achar_rede(lambda u: type("R", (), {"text": ""})) is None
+
+
+def test_mesma_senha_de_ontem_nao_esconde_o_cancelamento_de_hoje(b, tmp_path):
+    """A senha recomeça a cada dia. O aviso da senha 1 de ontem (menos de 24 h) não pode calar o da senha 1 de hoje (26/12/2026)."""
+    casa = Casa(tmp_path / "x.db")
+    pao = casa.ingrediente("Pão", "un")
+    casa.movimentar(pao, 50, "compra", "dono", 500)
+    i = casa.item("Lanche", 2500, {pao: 1})
+    agora = time.time()
+    with casa._mexer() as c:
+        for n, (dia, ts) in enumerate([("2026-12-25", agora - 3600 * 20), ("2026-12-26", agora - 60)]):
+            c.execute("INSERT INTO pedido(chave,dia,senha,canal,mesa,total,custo,sem_ficha,estado,ts,rede) VALUES(?,?,1,'rede','',2500,0,0,'aceito',?,?)",
+                      (f"k{n}", dia, ts, f"r{n}"))
+        c.execute("INSERT INTO chamado(mesa,tipo,ts,atendido) VALUES('1','quer_cancelar',?,?)", (agora - 3600 * 19, agora - 3600 * 18))
+    for _ in range(2):                                     # repetir a volta não repete o aviso
+        casa.rede_mudou("r1", "confirmado", True)
+    assert [x["tipo"] for x in casa.painel()["chamados"]] == ["quer_cancelar"]
+    assert i
