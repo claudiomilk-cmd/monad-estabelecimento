@@ -165,3 +165,12 @@ def test_pagina_do_qr_fica_so_neste_computador(l):
     if S.os.name == "posix":
         assert a.stat().st_mode & 0o077 == 0
     assert l.c.get("/ligar.html").status_code == 404
+
+
+def test_restaurar_que_falha_no_meio_deixa_como_estava(l, monkeypatch):
+    l.post("criar", nome="Bodega", moeda="USD")
+    copia, mover = S.copiar(l.pasta), S._mover
+    monkeypatch.setattr(S, "_mover", lambda de, para: (_ for _ in ()).throw(OSError("preso")) if de.name == "casas.chegando" else mover(de, para))
+    with pytest.raises(OSError):
+        S.restaurar(l.pasta, copia)
+    assert Loja(l.pasta).minhas().get_json()["casas"][0]["nome"] == "Bodega"

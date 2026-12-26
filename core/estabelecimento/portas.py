@@ -14,6 +14,7 @@ import secrets
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from flask import Blueprint, jsonify, request, send_from_directory
@@ -39,8 +40,14 @@ class Cartorio:
         with self._indice() as c:
             c.execute("CREATE TABLE IF NOT EXISTS casa(id TEXT PRIMARY KEY, dono TEXT NOT NULL, ts REAL NOT NULL)")
 
-    def _indice(self) -> sqlite3.Connection:
-        return sqlite3.connect(self.pasta / "indice.db", timeout=30)
+    @contextmanager
+    def _indice(self):
+        c = sqlite3.connect(self.pasta / "indice.db", timeout=30)
+        try:
+            with c:
+                yield c
+        finally:
+            c.close()                                      # no Windows, arquivo aberto não pode ser trocado
 
     def criar(self, dono: str, **negocio) -> str:
         if not dono or len(self.do_dono(dono)) >= 20:

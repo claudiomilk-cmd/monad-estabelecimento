@@ -186,7 +186,7 @@ def copiar(pasta: str | Path, destino: str | Path | None = None, agora: float | 
             raise RuntimeError(f"a cópia de {arq.name} saiu estragada")
     if final.exists():
         shutil.rmtree(final)
-    tmp.rename(final)
+    _mover(tmp, final)
     dias = sorted(p for p in raiz.iterdir() if p.is_dir() and re.fullmatch(r"\d{4}-\d\d-\d\d", p.name))
     for velha in dias[:-GUARDAR]:
         shutil.rmtree(velha)
@@ -207,9 +207,27 @@ def restaurar(pasta: str | Path, copia: str | Path) -> Path | None:
         shutil.copy2(a, novo / a.name)
     if casas.exists():
         antes = casas.with_name(time.strftime("casas.antes-%Y%m%d-%H%M%S"))
-        casas.rename(antes)
-    novo.rename(casas)
+        _mover(casas, antes)
+    try:
+        _mover(novo, casas)
+    except OSError:
+        if antes:
+            _mover(antes, casas)                           # volta como estava
+        raise
     return antes
+
+
+def _mover(de: Path, para: Path, segundos: float = 15) -> None:
+    """No Windows, o antivírus segura os arquivos por instantes: insiste antes de desistir."""
+    fim = time.time() + segundos
+    while True:
+        try:
+            de.rename(para)
+            return
+        except PermissionError:
+            if time.time() > fim:
+                raise
+            time.sleep(0.3)
 
 
 def _copias_todo_dia(pasta: Path, destino: str | None) -> None:
@@ -321,7 +339,11 @@ def main(argv: list[str] | None = None) -> int:
         print("desligue o servidor antes / stop the server first", file=sys.stderr)
         return 1
     if o.restaurar:
-        antes = restaurar(c.pasta, o.restaurar)
+        try:
+            antes = restaurar(c.pasta, o.restaurar)
+        except (RuntimeError, OSError) as e:
+            print(f"não restaurei, nada mudou / not restored, nothing changed: {e}", file=sys.stderr)
+            return 1
         print(f"pronto / done. Antes / previous: {antes}")
         return 0
     if o.nova_chave:

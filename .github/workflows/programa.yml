@@ -36,6 +36,10 @@ jobs:
           "$B" --pasta "$P" --parear | grep -q "monadcasa:http"
           if "$B" --pasta "$P" --nova-chave; then echo "trocou a chave com o servidor ligado"; exit 1; fi
           sed 's/#.*/#.../' saida.txt | tail -3
+          if [ "$RUNNER_OS" = Windows ]; then taskkill //F //IM monad-loja.exe; else pkill -f dist/monad-loja; fi
+          sleep 2
+          "$B" --pasta "$P" --restaurar "$(ls -d "$P"/copias/20*)"
+          ls "$P"/casas/indice.db "$P"/casas.antes-*/indice.db
       - run: cd dist && sha256sum monad-loja* | tee SHA256.txt
       - uses: actions/upload-artifact@v4
         with: { name: "monad-loja-${{ matrix.os }}", path: dist/* }
