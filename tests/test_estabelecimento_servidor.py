@@ -174,3 +174,18 @@ def test_restaurar_que_falha_no_meio_deixa_como_estava(l, monkeypatch):
     with pytest.raises(OSError):
         S.restaurar(l.pasta, copia)
     assert Loja(l.pasta).minhas().get_json()["casas"][0]["nome"] == "Bodega"
+
+
+def test_abrir_junto_com_o_computador(l, tmp_path):
+    casa = tmp_path / "Loja do José $100% `x`"
+    d = S.iniciar_junto(casa, True, tmp_path / "a" / "monad-loja.desktop")
+    t = d.read_text(encoding="utf-8")
+    assert "José" in t and "100%%" in t and "Terminal=false" in t
+    w = S.iniciar_junto(casa, True, tmp_path / "a" / "monad-loja.cmd").read_bytes().decode()
+    assert "chcp 65001" in w and 'start "MONAD Loja" /min "' in w and "100%%" in w and w.endswith("\r\n")
+    S.iniciar_junto(casa, False, d)
+    S.iniciar_junto(casa, False, d)                                                    # desligar duas vezes não é erro
+    assert not d.exists()
+    if S.os.name == "posix":
+        with pytest.raises(RuntimeError):
+            S.iniciar_junto(tmp_path / 'com"aspas', True, d)

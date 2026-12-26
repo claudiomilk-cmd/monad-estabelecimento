@@ -40,6 +40,26 @@ jobs:
           sleep 2
           "$B" --pasta "$P" --restaurar "$(ls -d "$P"/copias/20*)"
           ls "$P"/casas/indice.db "$P"/casas.antes-*/indice.db
+      - name: Start with the computer (Windows, folder with an accent)
+        if: runner.os == 'Windows'
+        run: |
+          D="$RUNNER_TEMP/Loja do José"; mkdir -p "$D"; cp dist/monad-loja.exe "$D/"
+          "$D/monad-loja.exe" --pasta "$D/dados" --porta 8720 --iniciar-junto sim
+          F="$APPDATA/Microsoft/Windows/Start Menu/Programs/Startup/monad-loja.cmd"; cat "$F"
+          (cd "$(dirname "$F")" && cmd //c monad-loja.cmd)
+          for i in $(seq 40); do curl -fs http://127.0.0.1:8720/api/casa/estou && break; sleep 1; done
+          curl -fs http://127.0.0.1:8720/api/casa/estou
+          ls "$D/dados/casas/indice.db"
+          "$D/monad-loja.exe" --pasta "$D/dados" --iniciar-junto nao; test ! -e "$F"
+          taskkill //F //IM monad-loja.exe
+      - name: Double click (page and question open, server answers)
+        if: runner.os == 'Windows'
+        run: |
+          "dist/monad-loja.exe" --janela --pasta "$RUNNER_TEMP/dc" --porta 8721 > dc.txt 2>&1 &
+          for i in $(seq 40); do curl -fs http://127.0.0.1:8721/api/casa/estou && break; sleep 1; done
+          sleep 4; curl -fs http://127.0.0.1:8721/api/casa/estou; ls "$RUNNER_TEMP/dc/ligar.html"
+          powershell -c "Get-Process | Where-Object MainWindowTitle -eq 'MONAD Loja' | Select-Object -Expand ProcessName" | grep -q monad-loja
+          taskkill //F //IM monad-loja.exe
       - run: cd dist && sha256sum monad-loja* | tee SHA256.txt
       - uses: actions/upload-artifact@v4
         with: { name: "monad-loja-${{ matrix.os }}", path: dist/* }

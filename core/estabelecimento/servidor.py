@@ -283,14 +283,68 @@ def pagina_do_qr(pasta: Path, texto: str, endereco: str, idioma: str) -> Path:
 
 
 def _abrir_pagina(pasta: Path, texto: str, endereco: str) -> None:
-    import locale
     import webbrowser
     try:
-        idioma = os.environ.get("LANG") or locale.getlocale()[0] or "en"
-        idioma = {"Portuguese": "pt", "Japanese": "ja"}.get(idioma.split("_")[0], idioma)          # nomes do Windows
-        webbrowser.open(pagina_do_qr(pasta, texto, endereco, idioma).as_uri())
+        webbrowser.open(pagina_do_qr(pasta, texto, endereco, _idioma()).as_uri())
     except Exception as e:                                 # sem navegador: o QR do terminal continua valendo
         print(f"(página não abriu: {e})", file=sys.stderr)
+
+
+# ── abrir junto com o computador ───────────────────────────────────────────
+def arquivo_de_inicio() -> Path:
+    if os.name == "nt":
+        return Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs/Startup/monad-loja.cmd"
+    return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "autostart" / "monad-loja.desktop"
+
+
+def iniciar_junto(pasta: Path, ligar: bool, arq: Path | None = None) -> Path:
+    arq = arq or arquivo_de_inicio()
+    if not ligar:
+        arq.unlink(missing_ok=True)
+        return arq
+    prog = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, "-m", "core.estabelecimento"]
+    args = [*prog, "--pasta", str(Path(pasta).resolve())]
+    if any(c in a for a in args for c in '"\r\n'):
+        raise RuntimeError("nome de pasta com aspas")
+    arq.parent.mkdir(parents=True, exist_ok=True)
+    if arq.suffix == ".cmd":
+        linha = " ".join(f'"{a}"' for a in args).replace("%", "%%")
+        t = f'@echo off\r\nchcp 65001 >nul\r\nstart "MONAD Loja" /min {linha}\r\n'       # 65001: pasta com acento
+    else:
+        def aspas(a):
+            return '"' + re.sub(r'([\\\\`$])', r"\\\1", a).replace("\\", "\\\\").replace("%", "%%") + '"'
+        dir_ = "" if getattr(sys, "frozen", False) else f"Path={Path(__file__).resolve().parents[2]}\n"
+        t = f"[Desktop Entry]\nType=Application\nName=MONAD Loja\nExec={' '.join(map(aspas, args))}\n{dir_}Terminal=false\n"
+    arq.write_bytes(t.encode("utf-8"))
+    return arq
+
+
+_PERGUNTA = {"pt": "Abrir a loja sozinha quando este computador ligar?", "en": "Start the shop automatically when this computer turns on?",
+             "ja": "パソコンの起動時にお店を自動で開始しますか？"}
+
+
+def _perguntar_inicio(pasta: Path, idioma: str) -> bool | None:
+    """Uma vez só, numa janela do sistema. None = não deu para perguntar."""
+    import subprocess
+    p = _PERGUNTA.get(idioma[:2].lower(), _PERGUNTA["en"])
+    if os.name == "nt":
+        import ctypes
+        r = ctypes.windll.user32.MessageBoxW(None, p, "MONAD Loja", 0x4 | 0x20 | 0x10000)          # sim/não, pergunta, na frente
+        sim = {6: True, 7: False}.get(r)
+    elif shutil.which("zenity"):
+        r = subprocess.run(["zenity", "--question", "--title=MONAD Loja", f"--text={p}"], capture_output=True).returncode
+        sim = {0: True, 1: False}.get(r)
+    else:
+        return None
+    if sim is not None:
+        iniciar_junto(pasta, sim)
+    return sim
+
+
+def _idioma() -> str:
+    import locale
+    i = os.environ.get("LANG") or locale.getlocale()[0] or "en"
+    return {"Portuguese": "pt", "Japanese": "ja"}.get(i.split("_")[0], i)                           # nomes do Windows
 
 
 def _mostrar_qr(texto: str) -> None:
@@ -313,6 +367,7 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--parear", action="store_true", help="mostra o QR do dono / show the owner's QR")
     a.add_argument("--nova-chave", action="store_true", help="troca a chave do dono / replace the owner's key")
     a.add_argument("--janela", action="store_true", help="abre a página com o QR do dono / open the page with the owner's QR")
+    a.add_argument("--iniciar-junto", choices=("sim", "nao"), help="abrir quando o computador ligar / start with the computer")
     a.add_argument("--restaurar", metavar="PASTA", help="volta uma cópia / restore a backup")
     for saida in (sys.stdout, sys.stderr):                 # terminal do Windows sem estes sinais: troca por "?" em vez de cair
         if saida is not None and hasattr(saida, "reconfigure"):
@@ -346,6 +401,11 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         print(f"pronto / done. Antes / previous: {antes}")
         return 0
+    if o.iniciar_junto:
+        print(iniciar_junto(c.pasta, o.iniciar_junto == "sim"))
+        c.d["perguntei"] = True
+        c.gravar()
+        return 0
     if o.nova_chave:
         c.nova_chave()
     c.gravar()
@@ -363,6 +423,12 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     c.d["ligou"] = True
     c.gravar()
+    if o.janela and not c.d.get("perguntei"):
+        def perguntar():
+            if _perguntar_inicio(c.pasta, _idioma()) is not None:
+                c.d["perguntei"] = True
+                c.gravar()
+        threading.Thread(target=perguntar, daemon=True).start()
     app = criar_app(c.pasta, c.d["chave"])
     threading.Thread(target=_copias_todo_dia, args=(c.pasta, c.d.get("copias")), daemon=True).start()
     print(f"Loja ligada / shop online: {endereco}\nDados / data: {c.pasta}", flush=True)
