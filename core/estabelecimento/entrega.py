@@ -185,7 +185,7 @@ class Ponte:
                 except Recusado as e:                          # acabou, saiu do cardápio, grande demais: devolve o dinheiro já
                     acoes.append({"pedido": rid, "acao": "cancelar", "motivo": str(e)[:120]})
                 continue
-            est = self.casa.rede_mudou(rid, st)
+            est = self.casa.rede_mudou(rid, st, p.get("quer_cancelar") is True)
             if est == "cancelado" and st in ("pendente", "confirmado", "pronto"):
                 acoes.append({"pedido": rid, "acao": "cancelar", "motivo": ""})
             elif est in ("aceito", "preparando", "pronto", "entregue") and st == "pendente":

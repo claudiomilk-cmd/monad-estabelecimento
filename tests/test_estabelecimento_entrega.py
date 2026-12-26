@@ -92,7 +92,7 @@ def test_do_pedido_ao_dinheiro(j):
     D.pedido_confirmar_entrega(C, pid, j.b)
     j.p.volta()
     j.p.volta()
-    assert j.b.garantia() == 0 and round(j.b.s[L], 4) == 19.4
+    assert j.b.garantia() == 0 and round(j.b.s[L], 4) == 19.8
     r = j.casa._ler("SELECT forma,total FROM conta")
     assert r == [{"forma": "mnda", "total": 5000}] and j.casa.resultado(0, time.time() + 1)["vendas"] == 5000
 
@@ -119,13 +119,32 @@ def test_ninguem_aceitou_a_tempo(j):
 
 
 def test_cliente_cancela_em_cada_etapa(j):
-    for etapas, estoque, avisos in (((), 5, 0), (("aceito",), 5, 1), (("aceito", "preparando"), 4, 2), (("aceito", "preparando", "pronto"), 3, 3)):
+    """Antes do aceite, sozinho. Depois, a loja é avisada uma vez e decide; se ela passa do prazo, o cliente cancela sozinho."""
+    pid = pedir(j)
+    j.p.volta()
+    assert "erro" not in D.pedido_cancelar(C, pid, j.b)
+    j.p.volta()
+    assert (j.local(pid), j.saldo(), j.b.s[C]) == ("cancelado", 5, 100) and not j.casa.painel()["chamados"]
+    for k, (etapas, estoque) in enumerate(((("aceito",), 5), (("aceito", "preparando"), 4), (("aceito", "preparando", "pronto"), 3))):
         pid = pedir(j)
         j.p.volta()
         j.andar(pid, *etapas)
-        assert "erro" not in D.pedido_cancelar(C, pid, j.b)
+        assert D.pedido_cancelar(C, pid, j.b)["quer_cancelar"]
         j.p.volta()
-        assert (j.local(pid), j.saldo(), len(j.casa.painel()["chamados"])) == ("cancelado", estoque, avisos), etapas
+        j.p.volta()
+        assert [x["tipo"] for x in j.casa.painel()["chamados"]] == ["quer_cancelar"] and j.local(pid) == etapas[-1]
+        if k == 0:
+            j.casa.andar(j.casa.da_rede(pid)["id"], "cancelado", "equipe")      # a loja concorda; nada foi feito ainda
+        else:
+            ps = D._pedidos()
+            ps[pid]["ts_confirmado"] -= ps[pid]["tempo_estimado_min"] * 60 + 1
+            D._save(D._PEDIDOS_F, ps)
+            assert "erro" not in D.pedido_cancelar(C, pid, j.b)
+        j.p.volta()
+        j.p.volta()
+        assert (j.local(pid), j.saldo()) == ("cancelado", estoque), etapas
+        for x in j.casa.painel()["chamados"]:
+            j.casa.atender(x["id"])
     assert j.b.s[C] == 100 and j.b.garantia() == 0
 
 

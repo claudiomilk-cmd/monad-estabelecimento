@@ -399,7 +399,7 @@ class Casa:
         r = self._ler("SELECT id,senha,estado FROM pedido WHERE rede=? AND rede<>''", rede)
         return r[0] if r else None
 
-    def rede_mudou(self, rede: str, status: str) -> str:
+    def rede_mudou(self, rede: str, status: str, quer_cancelar: bool = False) -> str:
         """Traz para cá o que aconteceu lá. Devolve a situação do pedido na loja."""
         with self._mexer() as c:
             self._vencer(c, time.time())
@@ -411,6 +411,9 @@ class Casa:
                 self._mudar(c, p["id"], e, "rede", feito)
                 if feito or p["estado"] == "aceito":                 # alguém já contava com ele: avisa na tela
                     c.execute("INSERT INTO chamado(mesa,tipo,ts) VALUES(?,'cancelado',?)", (str(p["senha"]), time.time()))
+            elif quer_cancelar and e in ("aceito", "preparando", "pronto") and not c.execute(
+                    "SELECT 1 FROM chamado WHERE mesa=? AND tipo='quer_cancelar' AND ts>?", (str(p["senha"]), time.time() - 86400)).fetchone():
+                c.execute("INSERT INTO chamado(mesa,tipo,ts) VALUES(?,'quer_cancelar',?)", (str(p["senha"]), time.time()))      # a loja decide
             elif status == "confirmado" and e == "aguardando":       # o dono aceitou pelo app
                 e = "aceito"
                 self._mudar(c, p["id"], e, "rede")
