@@ -133,3 +133,14 @@ def test_pela_porta_do_dono_ao_cliente(tmp_path):
     assert not m.dono(f"{m.casa}/imposto", quem="OUTRO", tirar=True)["ok"]
     m.d("imposto", tirar=True)
     assert m.d("ver")["imposto"] is None
+
+
+def test_cerveja_bipada_ja_entra_com_o_tipo_certo(tmp_path):
+    m = Mundo(tmp_path)
+    m.d("imposto", imposto=JP)
+    novo = {"nome": "ビール", "preco": 600, "codigo": "4901234567894"}
+    assert not m.dono(f"{m.casa}/revenda", **novo, imposto="inventado")["ok"] and len(m.d("ver")["itens"]) == 1      # recusou antes de criar
+    m.d("revenda", **novo, imposto="alcool")
+    m.d("item", nome="酒", preco=500, imposto="alcool")
+    m.d("item", nome="水", preco=100)
+    assert {i["nome"]: i["imposto"] for i in m.d("ver")["itens"]} == {"Sanduíche": "", "ビール": "alcool", "酒": "alcool", "水": ""}

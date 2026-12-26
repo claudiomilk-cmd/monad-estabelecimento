@@ -246,7 +246,7 @@ class Casa:
                                   "AND (SELECT COUNT(*) FROM ficha f WHERE f.item=item.id)=1", r[0]["ingrediente"])
         return r[0]
 
-    def novo_de_revenda(self, d: dict) -> dict:
+    def novo_de_revenda(self, d: dict, quem: str = "dono") -> dict:
         """Produto comprado pronto para vender: cria estoque, liga o código, põe no cardápio e dá a 1ª entrada. Tudo ou nada."""
         nome = d.get("nome")
         gtin = (codigos.ler(d["codigo"]) or {}).get("gtin") if d.get("codigo") else None
@@ -270,7 +270,7 @@ class Casa:
             if gtin:
                 c.execute("INSERT INTO codigo VALUES(?,?,1)", (gtin, i))
             if qtd:
-                c.execute("INSERT INTO movimento(ingrediente,qtd,tipo,custo,quem,ts) VALUES(?,?,'compra',?,'dono',?)", (i, qtd, custo, time.time()))
+                c.execute("INSERT INTO movimento(ingrediente,qtd,tipo,custo,quem,ts) VALUES(?,?,'compra',?,?,?)", (i, qtd, custo, quem, time.time()))
         return {"ingrediente": i, "item": it}
 
     def receber(self, texto: str, embalagens: int, custo: int, quem: str) -> dict:
@@ -469,6 +469,16 @@ class Casa:
         finally:
             c.close()
 
+    def conta_do_pedido(self, pid: int) -> dict:
+        c = self._abrir()
+        try:
+            return self._somar(c, [pid])
+        finally:
+            c.close()
+
+    def tem_mesa(self, nome: str) -> bool:
+        return bool(self._ler("SELECT 1 FROM acesso WHERE papel='mesa' AND nome=? AND revogado IS NULL", nome))
+
     def desistir(self, pid: int, visita: str) -> dict:
         """O cliente desiste enquanto ninguém aceitou."""
         with self._mexer() as c:
@@ -498,7 +508,10 @@ class Casa:
                 mesas.setdefault(r["mesa"], []).append(r["id"])
             contas = [{"mesa": m, "pedidos": len(ids), **self._somar(c, ids)} for m, ids in mesas.items()]
             cham = [dict(r) for r in c.execute("SELECT id,mesa,tipo,ts FROM chamado WHERE atendido IS NULL ORDER BY id")]
-        return {"pedidos": ped, "contas": contas, "chamados": cham}
+            balcao = [{"pedido": r["id"], "senha": r["senha"], "canal": r["canal"], "estado": r["estado"], **self._somar(c, [r["id"]])}
+                      for r in c.execute("SELECT id,senha,canal,estado FROM pedido WHERE mesa='' AND pago IS NULL AND estado NOT IN "
+                                         "('cancelado','aguardando') ORDER BY id").fetchall()]
+        return {"pedidos": ped, "contas": contas, "balcao": balcao, "chamados": cham}
 
     def atender(self, chamado: int) -> None:
         with self._mexer() as c:
@@ -520,6 +533,21 @@ class Casa:
             c.execute("UPDATE chamado SET atendido=? WHERE mesa=? AND atendido IS NULL", (agora, mesa))
             c.execute("INSERT INTO conta(mesa,total,partes,forma,ts) VALUES(?,?,?,?,?)", (mesa, total, json.dumps(conta["impostos"]), forma, agora))
             return {"mesa": mesa, "pedidos": len(abertos), **conta}
+
+    def pagar_pedido(self, pid: int, total: int, forma: str) -> dict:
+        """Balcão, retirada e entrega: paga um pedido, antes ou depois de pronto."""
+        if not isinstance(forma, str) or forma not in FORMAS:
+            raise Recusado("forma de pagamento inválida")
+        with self._mexer() as c:
+            if not c.execute("SELECT 1 FROM pedido WHERE id=? AND mesa='' AND pago IS NULL AND estado NOT IN ('cancelado','aguardando')", (pid,)).fetchone():
+                raise Recusado("pedido não encontrado")
+            conta = self._somar(c, [pid])
+            if isinstance(total, bool) or conta["total"] != total:
+                raise Recusado("a conta mudou: confira de novo")
+            agora = time.time()
+            c.execute("UPDATE pedido SET pago=?, forma=? WHERE id=?", (agora, forma, pid))
+            c.execute("INSERT INTO conta(mesa,total,partes,forma,ts) VALUES('',?,?,?,?)", (total, json.dumps(conta["impostos"]), forma, agora))
+            return {"pedido": pid, **conta}
 
     # ── o que o comerciante quer saber ──────────────────────────────────────
     def resultado(self, inicio: float, fim: float) -> dict:
