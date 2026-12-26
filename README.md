@@ -27,7 +27,11 @@ Product data comes from [Open Food Facts](https://world.openfoodfacts.org) (ODbL
 
 ## Run your own shop server
 
-Your data stays on your computer. MONAD only provides the program. You need a computer that stays on in the shop, with Python 3.10 or newer (tested on Linux; not yet tested on Windows or Mac).
+Your data stays on your computer. MONAD only provides the program. You need a computer that stays on in the shop.
+
+**The easy way:** [download the program](https://github.com/claudiomilk-cmd/monad-estabelecimento/releases) for Windows (`monad-loja.exe`) or Linux (`monad-loja-linux`; allow it to run in the file properties) and double-click it. A page opens with the code to scan. Windows will warn that the publisher is unknown, because the program is not signed yet: compare its SHA-256 with the one on the download page. If the firewall asks, allow it on **private networks**. Leave the program's window open while the shop is working.
+
+**With Python 3.10 or newer** (Linux and Windows; not tested on Mac):
 
 ```bash
 git clone https://github.com/claudiomilk-cmd/monad-estabelecimento
@@ -54,7 +58,9 @@ venv/bin/python -m core.estabelecimento
 
 Um sistema de gestão para pequenos comércios, começando por restaurantes. **Versão inicial:** não processa pagamentos nem emite nota fiscal.
 
-**Os dados ficam no seu computador; o MONAD só fornece o programa.** Você precisa de um computador que fique ligado na loja, com Python 3.10 ou mais novo (testado no Linux; ainda não testado no Windows nem no Mac). Use os mesmos comandos acima.
+**Os dados ficam no seu computador; o MONAD só fornece o programa.** Você precisa de um computador que fique ligado na loja.
+
+**O jeito fácil:** [baixe o programa](https://github.com/claudiomilk-cmd/monad-estabelecimento/releases) para Windows (`monad-loja.exe`) ou Linux (`monad-loja-linux`; permita a execução nas propriedades do arquivo) e dê dois cliques. Abre uma página com o QR para ler. O Windows vai avisar que o autor é desconhecido, porque o programa ainda não é assinado: compare o SHA-256 com o da página de download. Se o firewall perguntar, permita em **redes privadas**. Deixe a janela do programa aberta enquanto a loja funciona.
 
 1. Na primeira vez aparece o QR do dono. No app MONAD (7.10.39 ou mais novo): **Mais → Meu estabelecimento → Ligar ao meu servidor**. Não mostre esse QR a ninguém.
 2. Monte o cardápio e crie as mesas: cada uma ganha um QR para imprimir. O cliente precisa estar no Wi-Fi da loja, a não ser que você configure https.
@@ -67,7 +73,9 @@ Um sistema de gestão para pequenos comércios, começando por restaurantes. **V
 
 小さなお店のための管理ソフトです（まずは飲食店から）。**初期バージョン：** 決済処理や領収書の発行には対応していません。
 
-**データはお店のパソコンに保存されます。MONADはプログラムを提供するだけです。** お店で常に電源が入っているパソコンと Python 3.10 以降が必要です（Linuxで動作確認済み。WindowsとMacは未確認）。上のコマンドで起動してください。
+**データはお店のパソコンに保存されます。MONADはプログラムを提供するだけです。** お店で常に電源が入っているパソコンが必要です。
+
+**かんたんな方法：** [プログラムをダウンロード](https://github.com/claudiomilk-cmd/monad-estabelecimento/releases)し（Windowsは `monad-loja.exe`、Linuxは `monad-loja-linux`）、ダブルクリックしてください。読み取り用のコードが表示されます。まだ署名がないため、Windowsが「発行元不明」と警告します。ダウンロードページのSHA-256と照合してください。ファイアウォールの確認が出たら**プライベートネットワーク**を許可してください。営業中はプログラムの画面を閉じないでください。
 
 1. 初回起動時にオーナー用QRコードが表示されます。MONADアプリ（7.10.39以降）の「マイビジネス」から読み取ってください。他の人には見せないでください。
 2. メニューとテーブルを作成し、テーブルごとのQRコードを印刷します。httpsを設定しない場合、お客様はお店のWi-Fiに接続する必要があります。
