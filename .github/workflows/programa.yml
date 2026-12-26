@@ -1,0 +1,41 @@
+# Builds the double-click program and proves it works on a real Windows and a real Linux before anyone downloads it.
+name: programa
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  montar:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults: { run: { shell: bash } }
+    env: { PYTHONUTF8: "0" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -r requirements.txt pytest pyinstaller
+      - run: python -m pytest -q
+      - run: pyinstaller --onefile --name monad-loja --paths . --add-data "core/estabelecimento/web:core/estabelecimento/web" core/estabelecimento/__main__.py
+      - name: Run it, open the pages, back up, restart
+        run: |
+          B=dist/monad-loja; P="$RUNNER_TEMP/loja"
+          "$B" --pasta "$P" > saida.txt 2>&1 &
+          for i in $(seq 30); do curl -fs http://127.0.0.1:8717/api/casa/estou && break; sleep 1; done
+          curl -fs http://127.0.0.1:8717/mesa | grep -q mesa.js
+          curl -fs http://127.0.0.1:8717/casa-web/mesa.js | grep -q "日本語"
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8717/api/casa/dono/minhas)" = 401
+          for i in $(seq 20); do ls "$P"/copias/20*/indice.db && break; sleep 1; done
+          ls "$P"/copias/20*/indice.db
+          "$B" --pasta "$P" --parear | grep -q "monadcasa:http"
+          if "$B" --pasta "$P" --nova-chave; then echo "trocou a chave com o servidor ligado"; exit 1; fi
+          sed 's/#.*/#.../' saida.txt | tail -3
+      - run: cd dist && sha256sum monad-loja* | tee SHA256.txt
+      - uses: actions/upload-artifact@v4
+        with: { name: "monad-loja-${{ matrix.os }}", path: dist/* }

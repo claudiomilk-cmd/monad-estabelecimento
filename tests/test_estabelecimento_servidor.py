@@ -94,7 +94,8 @@ def test_tentativas_erradas_tem_freio(l):
 
 
 def test_chave_guardada_e_trocada(l):
-    assert (l.pasta / "servidor.json").stat().st_mode & 0o077 == 0
+    if S.os.name == "posix":
+        assert (l.pasta / "servidor.json").stat().st_mode & 0o077 == 0
     assert S.Config(l.pasta).d["chave"] == l.chave and len(l.chave) >= 40
     c = S.Config(l.pasta)
     c.nova_chave()
@@ -153,3 +154,14 @@ def test_recusa_no_idioma_de_quem_pede(l):
     assert erro(**{"X-Casa-Idioma": "pt"}).startswith("este QR") and "ask the staff" in erro(**{"X-Casa-Idioma": "en"})
     assert "スタッフ" in erro(**{"Accept-Language": "ja-JP,ja;q=0.9"}) and "ask the staff" in erro(**{"Accept-Language": "de"})
     assert frases.dizer("acabou: Pão", "ja") == "売り切れ：Pão" and frases.dizer("frase nova", "en") == frases._GERAL[0]
+
+
+def test_pagina_do_qr_fica_so_neste_computador(l):
+    for idioma, titulo in (("pt_BR.UTF-8", "Ligue o seu celular"), ("ja_JP", "スマートフォン"), ("de_DE", "Connect your phone")):
+        a = S.pagina_do_qr(l.pasta, l.cfg.parear("http://192.0.2.5:8717"), "http://192.0.2.5:8717", idioma)
+        t = a.read_text(encoding="utf-8")
+        assert titulo in t and "<svg" in t and "<?xml" not in t and l.chave not in t
+        assert "<script" not in t and 'src="' not in t
+    if S.os.name == "posix":
+        assert a.stat().st_mode & 0o077 == 0
+    assert l.c.get("/ligar.html").status_code == 404

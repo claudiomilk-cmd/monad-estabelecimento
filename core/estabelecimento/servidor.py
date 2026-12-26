@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import hmac
+import html
 import json
 import os
 import re
@@ -230,6 +231,50 @@ def _ocupada(porta: int) -> bool:
         return s.connect_ex(("127.0.0.1", porta)) == 0
 
 
+_PAGINA = """<!doctype html><html lang="{lg}"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>MONAD</title><style>body{{font:18px/1.5 system-ui,sans-serif;max-width:640px;margin:32px auto;padding:0 20px;color:#14162B}}
+svg{{width:300px;height:300px;display:block;margin:20px 0}}li{{margin:8px 0}}.a{{background:#FFF3D6;padding:12px 16px;border-radius:10px}}</style>
+<h1>{titulo}</h1><ol>{passos}</ol>{qr}<p class="a">{aviso}</p><p>{endereco}</p></html>"""
+_TEXTOS = {
+    "pt": ("Ligue o seu celular à loja", ("No app MONAD, abra Mais → Meu estabelecimento.", "Toque em “Ligar ao meu servidor” e leia este QR.",
+           "Deixe este computador ligado enquanto a loja funciona."), "Não mostre este QR a ninguém: ele dá controle total da loja.", "Endereço da loja: "),
+    "en": ("Connect your phone to the shop", ("In the MONAD app, open More → My business.", "Tap “Connect to my server” and scan this code.",
+           "Keep this computer on while the shop is open."), "Do not show this code to anyone: it gives full control of the shop.", "Shop address: "),
+    "ja": ("スマートフォンをお店に接続", ("MONADアプリで「マイビジネス」を開きます。", "「マイサーバーに接続」を押して、このコードを読み取ります。",
+           "営業中はこのパソコンの電源を入れたままにしてください。"), "このコードは他の人に見せないでください。お店のすべてを操作できます。", "お店のアドレス："),
+}
+
+
+def pagina_do_qr(pasta: Path, texto: str, endereco: str, idioma: str) -> Path:
+    """O QR do dono num arquivo só deste computador: a chave não passa por nenhum servidor, nem local."""
+    import io
+
+    import qrcode
+    import qrcode.image.svg
+    q = qrcode.QRCode(border=4)
+    q.add_data(texto)
+    b = io.BytesIO()
+    q.make_image(image_factory=qrcode.image.svg.SvgPathImage).save(b)
+    svg = re.sub(r"<\?xml.*?\?>", "", b.getvalue().decode())
+    lg = idioma[:2].lower() if idioma[:2].lower() in _TEXTOS else "en"
+    titulo, passos, aviso, fim = _TEXTOS[lg]
+    arq = pasta / "ligar.html"
+    with open(os.open(arq, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+        f.write(_PAGINA.format(lg=lg, titulo=titulo, passos="".join(f"<li>{x}</li>" for x in passos), qr=svg, aviso=aviso, endereco=fim + html.escape(endereco)))
+    return arq
+
+
+def _abrir_pagina(pasta: Path, texto: str, endereco: str) -> None:
+    import locale
+    import webbrowser
+    try:
+        idioma = os.environ.get("LANG") or locale.getlocale()[0] or "en"
+        idioma = {"Portuguese": "pt", "Japanese": "ja"}.get(idioma.split("_")[0], idioma)          # nomes do Windows
+        webbrowser.open(pagina_do_qr(pasta, texto, endereco, idioma).as_uri())
+    except Exception as e:                                 # sem navegador: o QR do terminal continua valendo
+        print(f"(página não abriu: {e})", file=sys.stderr)
+
+
 def _mostrar_qr(texto: str) -> None:
     try:
         import qrcode
@@ -249,8 +294,13 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--copias", help="outra pasta para as cópias, de preferência noutro disco / backup folder on another disk")
     a.add_argument("--parear", action="store_true", help="mostra o QR do dono / show the owner's QR")
     a.add_argument("--nova-chave", action="store_true", help="troca a chave do dono / replace the owner's key")
+    a.add_argument("--janela", action="store_true", help="abre a página com o QR do dono / open the page with the owner's QR")
     a.add_argument("--restaurar", metavar="PASTA", help="volta uma cópia / restore a backup")
+    for saida in (sys.stdout, sys.stderr):                 # terminal do Windows sem estes sinais: troca por "?" em vez de cair
+        if saida is not None and hasattr(saida, "reconfigure"):
+            saida.reconfigure(errors="replace")
     o = a.parse_args(argv)
+    o.janela = o.janela or (getattr(sys, "frozen", False) and len(sys.argv) == 1)       # dois cliques no programa
     try:
         c = Config(o.pasta)
     except ValueError:
@@ -284,6 +334,8 @@ def main(argv: list[str] | None = None) -> int:
         _mostrar_qr(c.parear(endereco))
         if o.parear or o.nova_chave:
             return 0
+    if o.janela:
+        _abrir_pagina(c.pasta, c.parear(endereco), endereco)
     if ligado:
         print(f"a porta {porta} já está em uso / port in use", file=sys.stderr)
         return 1
