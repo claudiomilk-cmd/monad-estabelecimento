@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 "use strict";
 if (location.hash.length > 1) { guarda("casa_equipe", location.hash.slice(1)); history.replaceState(null, "", location.pathname); }   // a chave some da barra de endereço
-const CAB = { "X-Casa-Equipe": guarda("casa_equipe") || "" };
+const CAB = { "X-Casa-Equipe": guarda("casa_equipe") || "", get "X-Casa-Idioma"() { return lg; } };
 const T = {
   pt: ["Esperando aceite", "Na fila", "Preparando", "Pronto", "Aceitar", "Começar", "Pronto", "Entregue", "Cozinha", "Salão", "Caixa", "Mesa", "Pedido", "min", "Cancelar", "Não fazer a comida", "Já foi feita (perda)", "Voltar", "pediu a conta", "chamou", "Atendi", "Pedidos", "Nenhum pedido agora", "Contas abertas", "Recebi o pagamento", "Dinheiro", "Cartão", "Outro", "Sem conexão: nada mudou. Tente de novo.", "Sem conexão: a lista pode estar atrasada", "Este aparelho não tem acesso. Peça um QR novo ao dono.", "Não deu certo: confira a lista e tente de novo."],
   en: ["Waiting for approval", "In line", "Preparing", "Ready", "Accept", "Start", "Ready", "Delivered", "Kitchen", "Dining room", "Cashier", "Table", "Order", "min", "Cancel", "Do not make it", "Already made (loss)", "Back", "asked for the bill", "called", "Done", "Orders", "No orders right now", "Open bills", "Payment received", "Cash", "Card", "Other", "No connection: nothing changed. Try again.", "No connection: this list may be out of date", "This device has no access. Ask the owner for a new QR code.", "It did not work: check the list and try again."],
@@ -13,7 +13,7 @@ const lg = T[(navigator.language || "en").slice(0, 2)] ? navigator.language.slic
 document.documentElement.lang = lg;
 const ORDEM = ["aguardando", "aceito", "preparando", "pronto", "entregue"], PAPEIS = ["cozinha", "salao", "caixa"];
 let d = null, visto = "", confirma = null;
-async function agir(c, corpo) { const r = await pedirAoServidor("equipe/" + c, CAB, corpo); confirma = null; if (!r.ok) aviso(!r.cod ? t(28) : lg === "pt" && r.erro ? r.erro : t(31)); visto = ""; await atualiza(); }
+async function agir(c, corpo) { const r = await pedirAoServidor("equipe/" + c, CAB, corpo); confirma = null; if (!r.ok) aviso(!r.cod ? t(28) : EXPLICA.includes(lg) && r.erro ? r.erro : t(31)); visto = ""; await atualiza(); }
 const pergunta = (k) => { confirma = k; desenha(); };
 function cartao(p) {
   const min = Math.max(0, Math.floor((d.agora - p.ts) / 60)), e = ORDEM.indexOf(p.estado), prox = ORDEM[e + 1], rotulo = t(4 + e), coz = d.papel === "cozinha", k = "p" + p.id;

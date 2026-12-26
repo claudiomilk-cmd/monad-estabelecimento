@@ -197,3 +197,11 @@ def test_mudar_a_receita_vale_para_o_proximo_pedido(m):
     assert m.d("ver")["itens"][0]["ficha"] == {"1": 2, str(queijo): 30}
     m.d("mudar_item", item=m.item, ficha={})
     assert m.d("ver")["itens"][0]["ficha"] == {}
+
+
+def test_a_rede_nao_abre_casa_nova(tmp_path):
+    app = Flask(__name__)
+    app.register_blueprint(portas(tmp_path, lambda: "DONO", casas_novas=False))
+    r = app.test_client().post("/api/casa/dono/criar", json={"nome": "X", "moeda": "BRL"})
+    assert r.status_code == 403 and "própria loja" in r.get_json()["erro"]
+    assert app.test_client().get("/api/casa/dono/minhas").get_json()["casas"] == []

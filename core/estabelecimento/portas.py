@@ -20,6 +20,7 @@ from flask import Blueprint, jsonify, request, send_from_directory
 
 from core.estabelecimento import codigos, pesquisa
 from core.estabelecimento.casa import CANAIS, PAPEIS, Casa, Recusado
+from core.estabelecimento.frases import dizer
 
 WEB = Path(__file__).with_name("web")
 _ID = re.compile(r"[a-z0-9]{12}")
@@ -83,14 +84,15 @@ class Freio:
             return True
 
 
-def portas(pasta: str | Path, carteira, ip=lambda: request.remote_addr or "") -> Blueprint:
+def portas(pasta: str | Path, carteira, ip=lambda: request.remote_addr or "", casas_novas: bool = True) -> Blueprint:
+    """casas_novas=False: atende as casas que já existem, mas não abre outras (a rede não guarda os dados das lojas)."""
     bp = Blueprint("casa", __name__)
     cart = Cartorio(pasta)
     bp.cartorio = cart
     por_aparelho, leituras, por_mesa, erradas, buscas = Freio(60), Freio(900), Freio(30), Freio(30), Freio(15)
 
     def nao(msg: str, cod: int = 400):
-        return jsonify({"ok": False, "erro": msg}), cod
+        return jsonify({"ok": False, "erro": dizer(msg, request.headers.get("X-Casa-Idioma") or request.headers.get("Accept-Language", "pt"))}), cod
 
     @bp.errorhandler(Recusado)
     def _recusado(e):
@@ -236,6 +238,8 @@ def portas(pasta: str | Path, carteira, ip=lambda: request.remote_addr or "") ->
         quem, d = carteira(), corpo()
         if not quem:
             return nao("entre com a sua carteira", 403)
+        if not casas_novas:
+            return nao("os dados agora ficam no servidor da própria loja: atualize o app", 403)
         return jsonify({"ok": True, "casa": cart.criar(quem, nome=d.get("nome"), moeda=d.get("moeda"), idioma=d.get("idioma", "pt"))})
 
     @bp.route("/api/casa/dono/minhas")

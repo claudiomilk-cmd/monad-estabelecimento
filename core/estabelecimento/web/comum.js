@@ -7,6 +7,7 @@ function el(tag, props, ...filhos) {
   e.append(...filhos.filter((f) => f !== null && f !== undefined));
   return e;
 }
+const EXPLICA = ["pt", "en", "ja"];         // idiomas em que o servidor explica a recusa; nos outros, a página usa a frase dela
 const id = (x) => document.getElementById(x);
 function guarda(k, v) {                       // aba anônima pode recusar: segue só na memória
   try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) { guarda.m = guarda.m || {}; if (v === undefined) return guarda.m[k] || null; guarda.m[k] = v; }

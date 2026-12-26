@@ -32,12 +32,12 @@ let lg = guarda("casa_idioma") || (navigator.language || "en").slice(0, 2);
 if (!T[lg]) lg = "en";
 const mesa = location.hash.slice(1);
 const visita = guarda("casa_visita") || (guarda("casa_visita", sorteio()), guarda("casa_visita"));
-const CAB = { "X-Casa-Mesa": mesa, "X-Casa-Visita": visita };
+const CAB = { "X-Casa-Mesa": mesa, "X-Casa-Visita": visita, get "X-Casa-Idioma"() { return lg; } };
 let dados = null, pedidos = [], revisando = false, ocupado = false, falhou = false;
 let carrinho = {}, chave = null;
 try { const g = JSON.parse(guarda("casa_carrinho:" + mesa) || "{}"); carrinho = g.c || {}; chave = g.k || null; } catch (e) { /* começa vazio */ }
 const t = (k) => T[lg][k];
-const motivo = (r) => (!r.cod || r.cod >= 500 ? t("sem") : lg === "pt" && r.erro ? r.erro : t("naodeu"));   // o servidor explica em português
+const motivo = (r) => (!r.cod || r.cod >= 500 ? t("sem") : EXPLICA.includes(lg) && r.erro ? r.erro : t("naodeu"));
 const preco = (v) => dinheiro(v, dados.moeda, lg);
 const salva = () => guarda("casa_carrinho:" + mesa, JSON.stringify({ c: carrinho, k: chave }));
 function muda(i, n) { const q = Math.min(20, Math.max(0, ((carrinho[i] || {}).qtd || 0) + n)); if (q) carrinho[i] = { ...(carrinho[i] || {}), qtd: q }; else delete carrinho[i]; chave = null; if (!Object.keys(carrinho).length) revisando = false; salva(); desenha(); }
