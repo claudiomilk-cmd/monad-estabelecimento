@@ -144,7 +144,7 @@ def portas(pasta: str | Path, carteira, ip=lambda: request.remote_addr or "", ca
 
     @bp.route("/casa-web/<nome>")
     def arquivo(nome):
-        if nome not in ("mesa.js", "equipe.js", "comum.js", "casa.css"):
+        if nome not in ("mesa.js", "equipe.js", "comum.js", "casa.css", "icone.png"):
             return nao("não existe", 404)
         return send_from_directory(WEB, nome)
 
