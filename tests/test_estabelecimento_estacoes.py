@@ -72,7 +72,7 @@ TODAS = {"painel": {}, "vender": {"chave": "x" * 9, "canal": "balcao", "itens": 
          "andar:cancelado": {"pedido": 1, "estado": "cancelado"}, "movimento:compra": {"ingrediente": 1, "qtd": 1, "tipo": "compra"},
          "movimento:perda": {"ingrediente": 1, "qtd": -1, "tipo": "perda"}, "movimento:ajuste": {"ingrediente": 1, "qtd": 1, "tipo": "ajuste", "motivo": "x"},
          "mudar_item:nome": {"item": 1, "nome": "Y"}, "mudar_item:preco": {"item": 1, "preco": 2}, "mudar_item:os_dois": {"item": 1, "nome": "Z", "preco": 3}}
-LIBERA = {"vender": {"vender"}, "pedidos": {"painel", "atender", "andar:preparando", "andar:cancelado"}, "preparar": {"painel", "andar:preparando"},
+LIBERA = {"vender": {"vender", "codigo"}, "pedidos": {"painel", "atender", "andar:preparando", "andar:cancelado"}, "preparar": {"painel", "andar:preparando"},
           "contas": {"painel", "conta", "pagar"}, "produtos": {"ingrediente", "item", "revenda", "codigo", "ligar_codigo", "mudar_item:nome"},
           "precos": {"mudar_item:preco"}, "estoque_ver": {"codigo"}, "entrada": {"codigo", "receber", "movimento:compra"},
           "perdas": {"movimento:perda", "movimento:ajuste"}, "resultado": {"resumo"}}
@@ -188,3 +188,8 @@ def test_diario_diz_quem_foi_e_denuncia_mudanca(m, tmp_path):
     b.commit()
     b.close()
     assert not m.d("diario")["inteiro"]
+
+
+def test_dono_tambem_atende(m):
+    r = m.d("vender", chave="dono-00001", canal="retirada", itens=[{"item": m.item}])
+    assert m.d("painel")["balcao"][0]["pedido"] == r["pedido"]["id"]

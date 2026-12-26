@@ -50,6 +50,9 @@ _T = {
     "já existe uma estação com esse nome": ("a station with that name already exists", "同じ名前の端末がすでにあります"),
     "convite inválido ou vencido: peça outro ao dono": ("invalid or expired invitation: ask the owner for another", "招待が無効か期限切れです。オーナーに新しい招待を依頼してください"),
     "mesa não encontrada": ("table not found", "テーブルが見つかりません"),
+    "gorjeta inválida": ("invalid tip", "チップの設定が正しくありません"),
+    "recibo não encontrado": ("receipt not found", "領収書が見つかりません"),
+    "ponte recusada": ("the delivery connection was turned off", "配達の接続は停止されています"),
     "imposto inválido": ("invalid tax settings", "税率の設定が正しくありません"),
     "ingrediente inválido": ("invalid ingredient", "材料が正しくありません"),
     "item não encontrado": ("item not found", "商品が見つかりません"),
@@ -81,4 +84,7 @@ def dizer(frase: str, idioma: str) -> str:
     m = re.fullmatch(r"acabou: (.+)", frase, re.S)
     if m:
         return (f"sold out: {m[1]}", f"売り切れ：{m[1]}")[k]
+    m = re.fullmatch(r"não é vendido assim: (.+)", frase, re.S)
+    if m:
+        return (f"not sold this way: {m[1]}", f"この方法では販売していません：{m[1]}")[k]
     return _GERAL[k]

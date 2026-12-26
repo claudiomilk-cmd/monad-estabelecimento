@@ -144,3 +144,33 @@ def test_cerveja_bipada_ja_entra_com_o_tipo_certo(tmp_path):
     m.d("item", nome="酒", preco=500, imposto="alcool")
     m.d("item", nome="水", preco=100)
     assert {i["nome"]: i["imposto"] for i in m.d("ver")["itens"]} == {"Sanduíche": "", "ビール": "alcool", "酒": "alcool", "水": ""}
+
+
+def test_recibo_com_gorjeta_separada_da_venda(tmp_path):
+    from core.estabelecimento.casa import Casa
+    c = Casa(tmp_path / "r.db")
+    c.imposto(NY)
+    i = c.item("Burger", 1250)
+    c.recibo_da_casa({"cabecalho": "12 Main St", "registro": "TAX 99", "rodape": "Thanks!", "gorjetas": [20, 15, 15]})
+    ped = [c.pedir(f"chave-{k:05}", "garcom", [{"item": i, "qtd": k}], mesa="4", confirmado=True) for k in (1, 2)]
+    total = c.painel()["contas"][0]["total"]
+    r = c.fechar_conta("4", total, "cartao", gorjeta=600)
+    x = c.recibo(r["recibo"])
+    assert x["itens"] == [{"nome": "Burger", "preco": 1250, "qtd": 3, "total": 3750}] and x["senhas"] == [p["senha"] for p in ped]
+    assert (x["pratos"], x["total"], x["gorjeta"], x["pago"]) == (3750, total, 600, total + 600) and total == 3750 + x["impostos"][0]["imposto"]
+    assert (x["cabecalho"], x["registro"], x["rodape"], x["gorjetas"], x["mesa"], x["forma"]) == ("12 Main St", "TAX 99", "Thanks!", [15, 20], "4", "cartao")
+    for p in ped:
+        for e in ("preparando", "pronto", "entregue"):
+            c.andar(p["id"], e, "x")
+    s = c.resultado(0, 9e9)
+    assert (s["vendas"], s["gorjetas"], s["margem"]) == (3750, 600, 3750)
+    from core.estabelecimento.casa import Recusado
+    p = c.pedir("chave-99999", "balcao", [{"item": i}], confirmado=True)
+    for g in (-1, 1.5, "5", True, None, 10**10):
+        with pytest.raises(Recusado):
+            c.pagar_pedido(p["id"], c.conta_do_pedido(p["id"])["total"], "dinheiro", g)
+    for g in ("15", [0], [51], [True], [1.5], [1, 2, 3, 4, 5]):
+        with pytest.raises(Recusado):
+            c.recibo_da_casa({"gorjetas": g})
+    with pytest.raises(Recusado):
+        c.recibo(999)

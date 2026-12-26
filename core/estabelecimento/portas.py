@@ -19,8 +19,9 @@ from pathlib import Path
 
 from flask import Blueprint, jsonify, request, send_from_directory
 
-from core.estabelecimento import codigos, imposto, pesquisa
+from core.estabelecimento import codigos, conselho, imposto, pesquisa
 from core.estabelecimento.casa import CANAIS, PAPEIS, Casa, Recusado
+from core.estabelecimento.entrega import Ponte
 from core.estabelecimento.estacoes import Estacoes
 from core.estabelecimento.frases import dizer
 
@@ -32,7 +33,7 @@ _CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 's
 
 MUDAM = {"ingrediente", "item", "movimento", "mudar_item", "ligar_codigo", "receber", "revenda", "vender", "andar", "conta", "pagar"}
 ANOTA = ("item", "nome", "preco", "ingrediente", "qtd", "tipo", "motivo", "codigo", "embalagens", "quantidade", "custo", "canal", "mesa", "pedido", "estado",
-         "usado", "total", "forma", "ativo", "imposto")
+         "usado", "total", "gorjeta", "forma", "ativo", "imposto", "onde", "mnda")
 
 
 class Cartorio:
@@ -67,6 +68,10 @@ class Cartorio:
     def do_dono(self, dono: str) -> list[str]:
         with self._indice() as c:
             return [r[0] for r in c.execute("SELECT id FROM casa WHERE dono=? ORDER BY ts", (dono,))]
+
+    def todas(self) -> list[str]:
+        with self._indice() as c:
+            return [r[0] for r in c.execute("SELECT id FROM casa ORDER BY ts")]
 
     def abrir(self, i: str) -> Casa | None:
         if not isinstance(i, str) or not _ID.fullmatch(i) or not (self.pasta / f"{i}.db").is_file():
@@ -161,7 +166,7 @@ def portas(pasta: str | Path, carteira, ip=lambda: request.remote_addr or "", ca
         if erro:
             return erro
         n = x[0].negocio()
-        return jsonify({"ok": True, "casa": n["nome"], "moeda": n["moeda"], "aberta": n["aberta"] == "sim", "mesa": x[1], "itens": x[0].cardapio(),
+        return jsonify({"ok": True, "casa": n["nome"], "moeda": n["moeda"], "aberta": n["aberta"] == "sim", "mesa": x[1], "itens": [{k: v for k, v in i.items() if k != "mnda"} for i in x[0].cardapio()],
                         "imposto": (x[0].imposto() or {}).get("modo", "")})
 
     @bp.route("/api/casa/cliente/pedidos")
@@ -300,6 +305,20 @@ def portas(pasta: str | Path, carteira, ip=lambda: request.remote_addr or "", ca
             return jsonify({"ok": True, "convite": f"{i}.{estacoes(i, c).convidar(d.get('nome'), d.get('funcao'))}"})
         if acao == "revogar":
             return jsonify({"ok": estacoes(i, c).revogar(d.get("estacao"))})
+        if acao == "recibo_da_casa":
+            return jsonify({"ok": True, **c.recibo_da_casa(d)})
+        if acao == "conversa":                               # sem "respostas": só lê
+            r = conselho.respostas(c, d["respostas"] if isinstance(d.get("respostas"), dict) else None)
+            return jsonify({"ok": True, "perguntas": [{"id": p, "opcoes": o, "varias": v} for p, o, v in conselho.PERGUNTAS], "respostas": r,
+                            "sugestoes": conselho.sugestoes(c, r, len(estacoes(i, c).lista()["funcoes"]), Ponte(c, i).situacao()["ligada"])})
+        if acao == "ponte" and not casas_novas:               # casa antiga guardada na rede: a ponte é do servidor da própria loja
+            return nao("não existe", 404)
+        if acao == "ponte":
+            p, q = Ponte(c, i), d.get("fazer")
+            r = p.preparar(d.get("carteira")) if q == "preparar" else p.ligar(d.get("nome")) if q == "ligar" else p.desligar() if q == "desligar" else p.situacao()
+            if q in ("ligar", "desligar"):
+                estacoes(i, c).anotar("dono", "ponte", q)
+            return jsonify({"ok": True, **r})
         if acao == "diario":
             return jsonify({"ok": True, **estacoes(i, c).diario()})
         return executar(i, c, d, acao, "dono")
@@ -316,9 +335,14 @@ def portas(pasta: str | Path, carteira, ip=lambda: request.remote_addr or "", ca
         if tipo and (not isinstance(tipo, str) or tipo not in {x["id"] for x in (c.imposto() or {"classes": []})["classes"]}):
             return nao("imposto inválido")
 
+        extra = {k: d[k] for k in ("onde", "mnda") if k in d} if acao in ("item", "revenda") else {}
+        c.conferir_muda(extra)
+        if tipo:
+            extra["imposto"] = tipo
+
         def com_tipo(item: int) -> int:                      # conferido antes de criar; aqui só marca
-            if tipo:
-                c.mudar_item(item, imposto=tipo)
+            if extra:
+                c.mudar_item(item, **extra)
             return item
         if acao == "ingrediente":
             return jsonify({"ok": True, "id": c.ingrediente(str(d.get("nome", "")), d.get("unidade"), d.get("minimo", 0), d.get("dias_entrega", 1))})
@@ -357,6 +381,10 @@ def portas(pasta: str | Path, carteira, ip=lambda: request.remote_addr or "", ca
         if acao == "resumo":
             hoje = time.mktime((*time.localtime()[:3], 0, 0, 0, 0, 0, -1))
             return jsonify({"ok": True, "hoje": c.resultado(hoje, time.time() + 1), "avisos": c.avisos()})
+        if acao == "recibo":
+            return jsonify({"ok": True, **c.recibo(d.get("numero"))})
+        if acao == "analise":
+            return jsonify({"ok": True, **conselho.analisar(c)})
         if acao == "vender":                                 # balcão, garçom, telefone: quem registra é a casa, já nasce aceito
             canal, mesa, itens = d.get("canal"), d.get("mesa") or "", d.get("itens")
             if not isinstance(itens, list) or not all(isinstance(x, dict) for x in itens) or canal not in ("garcom", "balcao", "retirada", "entrega") \
@@ -366,6 +394,8 @@ def portas(pasta: str | Path, carteira, ip=lambda: request.remote_addr or "", ca
                 return nao("mesa não encontrada")
             p = c.pedir(d.get("chave"), canal, itens, mesa=mesa, confirmado=True)
             return jsonify({"ok": True, "pedido": p, "conta": c.conta_do_pedido(p["id"])})
+        if acao == "painel":
+            return jsonify({"ok": True, "agora": time.time(), **painel_de(c, False)})
         if acao == "andar":
             if not isinstance(d.get("estado"), str):
                 return nao("pedido inválido")
@@ -375,9 +405,9 @@ def portas(pasta: str | Path, carteira, ip=lambda: request.remote_addr or "", ca
             c.atender(d.get("chamado"))
             return jsonify({"ok": True})
         if acao == "conta":
-            return jsonify({"ok": True, **c.fechar_conta(d.get("mesa"), d.get("total"), d.get("forma"))})
+            return jsonify({"ok": True, **c.fechar_conta(d.get("mesa"), d.get("total"), d.get("forma"), d.get("gorjeta", 0))})
         if acao == "pagar":
-            return jsonify({"ok": True, **c.pagar_pedido(d.get("pedido"), d.get("total"), d.get("forma"))})
+            return jsonify({"ok": True, **c.pagar_pedido(d.get("pedido"), d.get("total"), d.get("forma"), d.get("gorjeta", 0))})
         return nao("não existe", 404)
 
     # ── estações ────────────────────────────────────────────────────────────
@@ -388,22 +418,24 @@ def portas(pasta: str | Path, carteira, ip=lambda: request.remote_addr or "", ca
         if acao == "movimento":
             return ("entrada" if d.get("tipo") == "compra" else "perdas") in pode
         if acao == "mudar_item":
-            return ("precos" if {"preco", "imposto"} & d.keys() else "produtos") in pode and \
-                   ("produtos" in pode or not d.keys() - {"item", "preco", "imposto"})
+            return ("precos" if {"preco", "imposto", "mnda"} & d.keys() else "produtos") in pode and \
+                   ("produtos" in pode or not d.keys() - {"item", "preco", "imposto", "mnda"})
         return bool({"painel": {"pedidos", "preparar", "contas"}, "vender": {"vender"}, "atender": {"pedidos"}, "conta": {"contas"}, "pagar": {"contas"},
-                     "ingrediente": {"produtos"}, "item": {"produtos"}, "revenda": {"produtos"}, "codigo": {"entrada", "produtos", "estoque_ver"},
-                     "ligar_codigo": {"produtos"}, "receber": {"entrada"}, "resumo": {"resultado"}}.get(acao, set()) & pode)
+                     "ingrediente": {"produtos"}, "item": {"produtos"}, "revenda": {"produtos"}, "codigo": {"entrada", "produtos", "estoque_ver", "vender"},
+                     "ligar_codigo": {"produtos"}, "receber": {"entrada"}, "resumo": {"resultado"}, "analise": {"resultado"}, "recibo": {"contas"}}.get(acao, set()) & pode)
 
     def o_que_ve(c: Casa, pode: set) -> dict:
         t = c.para_o_dono()
-        r: dict = {"imposto": t["imposto"]}
+        r: dict = {"imposto": t["imposto"], "lugares": t["lugares"]}
         if pode & {"vender", "produtos", "precos"}:
-            campos = ("id", "nome", "preco", "categoria", "descricao", "alergenicos", "ativo", "imposto") + (("ficha",) if "produtos" in pode else ())
+            campos = ("id", "nome", "preco", "categoria", "descricao", "alergenicos", "ativo", "imposto", "onde", "mnda") + (("ficha",) if "produtos" in pode else ())
             r["itens"] = [{k: x[k] for k in campos} for x in t["itens"]]
         if pode & {"estoque_ver", "entrada", "produtos", "perdas"}:
             r["estoque"] = [{k: x[k] for k in ("id", "nome", "unidade", "minimo", "saldo")} for x in t["estoque"]]
         if "estoque_ver" in pode:
             r["avisos"] = t["avisos"]
+        if "contas" in pode:
+            r["recibo"] = t["recibo"]
         if "vender" in pode:
             r["mesas"] = [a["nome"] for a in t["acessos"] if a["papel"] == "mesa"]
         return r

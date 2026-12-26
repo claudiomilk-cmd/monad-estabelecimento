@@ -32,6 +32,7 @@ from urllib.parse import urlsplit
 
 from flask import Flask, g, jsonify, request
 
+from core.estabelecimento.entrega import cuidar
 from core.estabelecimento.frases import dizer
 from core.estabelecimento.portas import Freio, portas
 
@@ -431,6 +432,7 @@ def main(argv: list[str] | None = None) -> int:
         threading.Thread(target=perguntar, daemon=True).start()
     app = criar_app(c.pasta, c.d["chave"])
     threading.Thread(target=_copias_todo_dia, args=(c.pasta, c.d.get("copias")), daemon=True).start()
+    threading.Thread(target=cuidar, args=(app.cartorio,), daemon=True).start()
     print(f"Loja ligada / shop online: {endereco}\nDados / data: {c.pasta}", flush=True)
     from waitress import serve
     serve(app, host="0.0.0.0", port=porta, threads=16, ident="monad-casa")

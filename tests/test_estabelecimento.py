@@ -82,7 +82,7 @@ def test_resultado_centavo_a_centavo(casa):
     for e in ("preparando", "pronto", "entregue"):
         casa.andar(p["id"], e, "equipe")
     r = casa.resultado(0, time.time() + 1)
-    assert r == {"impostos": [], "pedidos": 4, "vendas": 3 * 2590 + 500, "custo": 3 * 770, "perdas": 0, "margem": 3 * 2590 + 500 - 3 * 770,
+    assert r == {"gorjetas": 0, "impostos": [], "pedidos": 4, "vendas": 3 * 2590 + 500, "custo": 3 * 770, "perdas": 0, "margem": 3 * 2590 + 500 - 3 * 770,
                  "pedidos_sem_custo_completo": 1}
 
 
