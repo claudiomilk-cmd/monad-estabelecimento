@@ -19,6 +19,7 @@ function dinheiro(v, moeda, idioma) {
     return f.format(v / 10 ** f.resolvedOptions().maximumFractionDigits);
   } catch (e) { return String(v); }
 }
+function taxa(t, idioma) { return new Intl.NumberFormat(idioma, { style: "percent", maximumFractionDigits: 3 }).format(t / 100000); }
 let _tAviso;
 function aviso(t) { const a = id("aviso"); a.textContent = t; a.hidden = false; clearTimeout(_tAviso); _tAviso = setTimeout(() => (a.hidden = true), 5000); }
 async function pedirAoServidor(caminho, cabecalhos, corpo) {

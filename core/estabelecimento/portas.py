@@ -19,7 +19,7 @@ from pathlib import Path
 
 from flask import Blueprint, jsonify, request, send_from_directory
 
-from core.estabelecimento import codigos, pesquisa
+from core.estabelecimento import codigos, imposto, pesquisa
 from core.estabelecimento.casa import CANAIS, PAPEIS, Casa, Recusado
 from core.estabelecimento.frases import dizer
 
@@ -155,12 +155,13 @@ def portas(pasta: str | Path, carteira, ip=lambda: request.remote_addr or "", ca
         if erro:
             return erro
         n = x[0].negocio()
-        return jsonify({"ok": True, "casa": n["nome"], "moeda": n["moeda"], "aberta": n["aberta"] == "sim", "mesa": x[1], "itens": x[0].cardapio()})
+        return jsonify({"ok": True, "casa": n["nome"], "moeda": n["moeda"], "aberta": n["aberta"] == "sim", "mesa": x[1], "itens": x[0].cardapio(),
+                        "imposto": (x[0].imposto() or {}).get("modo", "")})
 
     @bp.route("/api/casa/cliente/pedidos")
     def pedidos():
         x, erro = cliente()
-        return erro or jsonify({"ok": True, "pedidos": x[0].da_visita(x[2])})
+        return erro or jsonify({"ok": True, "pedidos": x[0].da_visita(x[2]), "conta": x[0].conta_da_visita(x[2])})
 
     @bp.route("/api/casa/cliente/pedir", methods=["POST"])
     def pedir():
@@ -261,6 +262,9 @@ def portas(pasta: str | Path, carteira, ip=lambda: request.remote_addr or "", ca
             return nao("só o dono da casa", 403)
         if acao == "negocio":
             return jsonify({"ok": True, **c.negocio(**{k: v for k, v in d.items() if k in ("nome", "moeda", "idioma", "aberta")})})
+        if acao == "imposto":                                # sem "imposto" no corpo: só lê, com o ponto de partida do país, se houver
+            novo = c.imposto(d["imposto"]) if d.get("imposto") is not None else c.imposto(tirar=d.get("tirar") is True)
+            return jsonify({"ok": True, "imposto": novo, "sugestao": imposto.SUGESTOES.get(str(d.get("pais") or "").upper())})
         if acao == "acesso":
             papel, chave = d.get("papel"), c.dar_acesso(d.get("papel"), d.get("nome"))
             return jsonify({"ok": True, "pagina": "mesa" if papel == "mesa" else "equipe", "chave": f"{i}.{chave}"})

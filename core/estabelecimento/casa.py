@@ -13,6 +13,7 @@ Quem pode chamar cada função é decidido na porta (rotas), não aqui.
 from __future__ import annotations
 
 import hashlib
+import json
 import secrets
 import sqlite3
 import time
@@ -20,7 +21,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
-from core.estabelecimento import codigos
+from core.estabelecimento import codigos, imposto
 
 CANAIS = ("mesa", "garcom", "balcao", "retirada", "entrega")
 UNIDADES = ("un", "g", "ml")
@@ -60,7 +61,12 @@ CREATE TABLE IF NOT EXISTS envio(id TEXT PRIMARY KEY, destino TEXT NOT NULL, gti
   custo INTEGER NOT NULL, quem TEXT NOT NULL, ts REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS chegada(id TEXT PRIMARY KEY, origem TEXT NOT NULL, embalagens INTEGER NOT NULL, falta INTEGER NOT NULL,
   motivo TEXT NOT NULL, quem TEXT NOT NULL, ts REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS conta(id INTEGER PRIMARY KEY, mesa TEXT NOT NULL, total INTEGER NOT NULL, partes TEXT NOT NULL,
+  forma TEXT NOT NULL, ts REAL NOT NULL);
 """
+# colunas que nasceram depois: casa antiga ganha ao abrir, sem perder nada
+_COLUNAS = (("item", "imposto", "TEXT NOT NULL DEFAULT ''"), ("linha", "taxa", "INTEGER"),
+            ("pedido", "imp_modo", "TEXT NOT NULL DEFAULT ''"), ("pedido", "imp_como", "TEXT NOT NULL DEFAULT 'meio'"))
 
 
 class Recusado(ValueError):
@@ -81,6 +87,11 @@ class Casa:
         try:
             c.execute("PRAGMA journal_mode=WAL")
             c.executescript(_ESQUEMA)
+            c.execute("BEGIN IMMEDIATE")                       # dois processos abrindo juntos: um espera o outro
+            for tab, col, tipo in _COLUNAS:
+                if col not in {r["name"] for r in c.execute(f"PRAGMA table_info({tab})")}:
+                    c.execute(f"ALTER TABLE {tab} ADD COLUMN {col} {tipo}")
+            c.execute("COMMIT")
         finally:
             c.close()
 
@@ -146,6 +157,8 @@ class Casa:
                 novo[k] = _inteiro(v, "preço", 0, 10**9)
             elif k == "ativo" and isinstance(v, bool):
                 novo[k] = int(v)
+            elif k == "imposto" and isinstance(v, str) and (not v or v in self._classes()):
+                novo[k] = v
             elif k == "alergenicos" and v is None:
                 novo[k] = None
             elif k in lim and isinstance(v, str) and (v.strip() or k != "nome"):
@@ -172,7 +185,7 @@ class Casa:
         itens = self._ler("SELECT * FROM item ORDER BY ativo DESC, categoria, id")
         for i in itens:
             i["ficha"] = {str(f["ingrediente"]): f["qtd"] for f in self._ler("SELECT ingrediente,qtd FROM ficha WHERE item=?", i["id"])}
-        return {"negocio": self.negocio(), "itens": itens, "estoque": ing,
+        return {"negocio": self.negocio(), "imposto": self.imposto(), "itens": itens, "estoque": ing,
                 "acessos": self._ler("SELECT papel,nome,criado FROM acesso WHERE revogado IS NULL ORDER BY papel, LENGTH(nome), nome"),
                 "avisos": self.avisos()}
 
@@ -292,12 +305,14 @@ class Casa:
                 if sum(x.get("qtd", 1) for x in itens if isinstance(x.get("qtd", 1), int)) > 60:
                     raise Recusado("pedido grande demais: chame alguém da equipe")
             linhas, gasto, total, sem_ficha = [], {}, 0, 0
+            dia, cfg = datetime.fromtimestamp(ts).strftime("%Y-%m-%d"), self._cfg_imposto(c)
             for x in itens:
                 q = _inteiro(x.get("qtd", 1), "quantidade", 1, 99)
                 it = c.execute("SELECT * FROM item WHERE id=? AND ativo=1", (x.get("item"),)).fetchone()
                 if not it:
                     raise Recusado("um dos itens não está mais no cardápio")
-                linhas.append((it["id"], it["nome"], it["preco"], q, str(x.get("obs") or "")[:200]))
+                linhas.append((it["id"], it["nome"], it["preco"], q, str(x.get("obs") or "")[:200],
+                               imposto.taxa(cfg, it["imposto"], canal, dia) if cfg else None))
                 total += it["preco"] * q
                 fic = c.execute("SELECT ingrediente,qtd FROM ficha WHERE item=?", (it["id"],)).fetchall()
                 sem_ficha += not fic
@@ -309,19 +324,29 @@ class Casa:
                     nome = c.execute("SELECT nome FROM ingrediente WHERE id=?", (ing,)).fetchone()[0]
                     raise Recusado(f"acabou: {nome}")
                 custo += self._custo(c, ing, q)
-            dia = datetime.fromtimestamp(ts).strftime("%Y-%m-%d")
             senha = c.execute("SELECT COALESCE(MAX(senha),0)+1 FROM pedido WHERE dia=?", (dia,)).fetchone()[0]
-            pid = c.execute("INSERT INTO pedido(chave,dia,senha,canal,mesa,total,custo,sem_ficha,estado,ts,visita) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            pid = c.execute("INSERT INTO pedido(chave,dia,senha,canal,mesa,total,custo,sem_ficha,estado,ts,visita,imp_modo,imp_como) "
+                            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                             (chave, dia, senha, canal, str(mesa)[:20], total, custo, sem_ficha,
-                             "aceito" if confirmado else "aguardando", ts, visita)).lastrowid
-            c.executemany("INSERT INTO linha VALUES(?,?,?,?,?,?)", [(pid, *x) for x in linhas])
+                             "aceito" if confirmado else "aguardando", ts, visita,
+                             cfg["modo"] if cfg else "", cfg["arredondar"] if cfg else "meio")).lastrowid
+            c.executemany("INSERT INTO linha(pedido,item,nome,preco,qtd,obs,taxa) VALUES(?,?,?,?,?,?,?)", [(pid, *x) for x in linhas])
             c.executemany("INSERT INTO movimento(ingrediente,qtd,tipo,pedido,quem,ts) VALUES(?,?,'venda',?,'pedido',?)",
                           [(ing, -q, str(pid), ts) for ing, q in gasto.items()])
             return self._pedido(c, pid)
 
     @staticmethod
+    def _somar(c, pids) -> dict:
+        """A conta de um ou mais pedidos: o que os pratos somam, o imposto por taxa e o que se paga."""
+        ls = [tuple(r) for i in pids for r in c.execute(
+            "SELECT p.imp_modo,p.imp_como,l.taxa,l.preco*l.qtd FROM linha l JOIN pedido p ON p.id=l.pedido WHERE p.id=?", (i,))]
+        ps = imposto.partes(ls)
+        pratos = sum(x[3] for x in ls)
+        return {"pratos": pratos, "impostos": ps, "total": pratos + imposto.por_fora(ps)}
+
+    @staticmethod
     def _pedido(c, pid: int) -> dict:
-        """O que o cliente pode ver: sem custo."""
+        """O que o cliente pode ver: sem custo. total = soma dos pratos; o imposto por fora entra na conta."""
         p = dict(c.execute("SELECT id,senha,canal,mesa,total,estado,ts,pago IS NOT NULL pago FROM pedido WHERE id=?", (pid,)).fetchone())
         p["itens"] = [dict(r) for r in c.execute("SELECT item,nome,preco,qtd,obs FROM linha WHERE pedido=?", (pid,))]
         return p
@@ -353,6 +378,30 @@ class Casa:
         for r in c.execute("SELECT id FROM pedido WHERE estado='aguardando' AND ts<?", (agora - ESPERA_ACEITE,)).fetchall():
             self._mudar(c, r["id"], "cancelado", "sem aceite a tempo")
 
+    # ── imposto ─────────────────────────────────────────────────────────────
+    @staticmethod
+    def _cfg_imposto(c) -> dict | None:
+        r = c.execute("SELECT valor FROM negocio WHERE chave='_imposto'").fetchone()
+        return json.loads(r[0]) if r and r[0] else None
+
+    def imposto(self, cfg: dict | None = None, tirar: bool = False) -> dict | None:
+        """Lê; com cfg, troca (vale do próximo pedido em diante: o que já foi pedido guarda a taxa dele)."""
+        if cfg is not None or tirar:
+            try:
+                v = "" if tirar else json.dumps(imposto.conferir(cfg), ensure_ascii=False)
+            except ValueError:
+                raise Recusado("imposto inválido") from None
+            with self._mexer() as c:
+                c.execute("INSERT INTO negocio VALUES('_imposto',?) ON CONFLICT(chave) DO UPDATE SET valor=excluded.valor", (v,))
+        c = self._abrir()
+        try:
+            return self._cfg_imposto(c)
+        finally:
+            c.close()
+
+    def _classes(self) -> set[str]:
+        return {x["id"] for x in (self.imposto() or {"classes": []})["classes"]}
+
     # ── a casa e quem entra ─────────────────────────────────────────────────
     def negocio(self, **muda) -> dict:
         """Nome, moeda (código de 3 letras), idioma e se está aberta. Sem argumentos, só lê."""
@@ -366,7 +415,7 @@ class Casa:
                 c.executemany("INSERT INTO negocio VALUES(?,?) ON CONFLICT(chave) DO UPDATE SET valor=excluded.valor",
                               [(k, v.strip()) for k, v in muda.items()])
         return {"nome": "", "moeda": "", "idioma": "", "aberta": "nao",
-                **{r["chave"]: r["valor"] for r in self._ler("SELECT * FROM negocio")}}
+                **{r["chave"]: r["valor"] for r in self._ler("SELECT * FROM negocio") if r["chave"][0] != "_"}}
 
     def dar_acesso(self, papel: str, nome: str) -> str:
         """Chave nova para uma mesa ou aparelho da equipe. Só o resumo dela fica guardado; para trocar, dê outra: a antiga morre."""
@@ -410,6 +459,16 @@ class Casa:
         finally:
             c.close()
 
+    def conta_da_visita(self, visita: str) -> dict:
+        """O que este aparelho pediu e ainda não foi pago."""
+        c = self._abrir()
+        try:
+            return self._somar(c, [r["id"] for r in c.execute(
+                "SELECT id FROM pedido WHERE visita=? AND visita<>'' AND ts>? AND pago IS NULL AND estado<>'cancelado'",
+                (visita, time.time() - 12 * 3600)).fetchall()])
+        finally:
+            c.close()
+
     def desistir(self, pid: int, visita: str) -> dict:
         """O cliente desiste enquanto ninguém aceitou."""
         with self._mexer() as c:
@@ -433,9 +492,11 @@ class Casa:
         with self._mexer() as c:
             self._vencer(c, time.time())
             ped = [self._pedido(c, r["id"]) for r in c.execute("SELECT id FROM pedido WHERE estado NOT IN ('entregue','cancelado') ORDER BY id").fetchall()]
-            contas = [dict(r) for r in c.execute(
-                "SELECT mesa, SUM(total) total, COUNT(*) pedidos FROM pedido WHERE mesa<>'' AND pago IS NULL AND estado NOT IN "
-                "('cancelado','aguardando') GROUP BY mesa ORDER BY mesa")]
+            mesas: dict[str, list[int]] = {}
+            for r in c.execute("SELECT id,mesa FROM pedido WHERE mesa<>'' AND pago IS NULL AND estado NOT IN ('cancelado','aguardando') "
+                               "ORDER BY mesa,id").fetchall():
+                mesas.setdefault(r["mesa"], []).append(r["id"])
+            contas = [{"mesa": m, "pedidos": len(ids), **self._somar(c, ids)} for m, ids in mesas.items()]
             cham = [dict(r) for r in c.execute("SELECT id,mesa,tipo,ts FROM chamado WHERE atendido IS NULL ORDER BY id")]
         return {"pedidos": ped, "contas": contas, "chamados": cham}
 
@@ -451,12 +512,14 @@ class Casa:
             abertos = c.execute("SELECT id,total,estado FROM pedido WHERE mesa=? AND pago IS NULL AND estado<>'cancelado'", (mesa,)).fetchall()
             if any(p["estado"] == "aguardando" for p in abertos):
                 raise Recusado("há pedido esperando aceite nesta mesa")
-            if not abertos or sum(p["total"] for p in abertos) != total:
+            conta = self._somar(c, [p["id"] for p in abertos])
+            if not abertos or conta["total"] != total:
                 raise Recusado("a conta mudou: confira de novo")
             agora = time.time()
             c.executemany("UPDATE pedido SET pago=?, forma=? WHERE id=?", [(agora, forma, p["id"]) for p in abertos])
             c.execute("UPDATE chamado SET atendido=? WHERE mesa=? AND atendido IS NULL", (agora, mesa))
-            return {"mesa": mesa, "total": total, "pedidos": len(abertos)}
+            c.execute("INSERT INTO conta(mesa,total,partes,forma,ts) VALUES(?,?,?,?,?)", (mesa, total, json.dumps(conta["impostos"]), forma, agora))
+            return {"mesa": mesa, "pedidos": len(abertos), **conta}
 
     # ── o que o comerciante quer saber ──────────────────────────────────────
     def resultado(self, inicio: float, fim: float) -> dict:
@@ -468,7 +531,13 @@ class Casa:
             perdas = sum(self._custo(c, r["ingrediente"], -r["q"]) for r in c.execute(
                 "SELECT ingrediente, SUM(qtd) q FROM movimento WHERE tipo='perda' AND ts>=? AND ts<? GROUP BY ingrediente",
                 (inicio, fim)).fetchall())
-            return {"pedidos": v["n"], "vendas": v["t"], "custo": v["k"], "perdas": perdas,
+            imp: dict[tuple, dict] = {}                        # das contas pagas no período, já arredondadas como foram cobradas
+            for r in c.execute("SELECT partes FROM conta WHERE ts>=? AND ts<?", (inicio, fim)):
+                for p in json.loads(r["partes"]):
+                    a = imp.setdefault((p["modo"], p["taxa"]), {**p, "sobre": 0, "imposto": 0})
+                    a["sobre"] += p["sobre"]
+                    a["imposto"] += p["imposto"]
+            return {"impostos": [imp[k] for k in sorted(imp)], "pedidos": v["n"], "vendas": v["t"], "custo": v["k"], "perdas": perdas,
                     "margem": v["t"] - v["k"] - perdas, "pedidos_sem_custo_completo": v["s"]}
         finally:
             c.close()

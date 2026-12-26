@@ -44,6 +44,7 @@ _T = {
     "filial não encontrada": ("branch not found", "支店が見つかりません"),
     "forma de pagamento inválida": ("invalid payment method", "支払い方法が正しくありません"),
     "há pedido esperando aceite nesta mesa": ("an order at this table is still waiting for approval", "このテーブルに承認待ちの注文があります"),
+    "imposto inválido": ("invalid tax settings", "税率の設定が正しくありません"),
     "ingrediente inválido": ("invalid ingredient", "材料が正しくありません"),
     "item não encontrado": ("item not found", "商品が見つかりません"),
     "item sem nome": ("the item needs a name", "商品名を入力してください"),
